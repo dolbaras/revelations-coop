@@ -166,17 +166,57 @@ static int e_rd(void *u, uint32_t a, void *dst, int n) { (void)u; return r1_safe
 static void e_recover(void *u, uint32_t vital, float hp) { (void)u; volatile float r = ((d1_recover_fn)D1P_FN_RECOVER)((void *)vital, hp); (void)r; }
 static void e_ban(void *u, uint32_t unit, int on) { (void)u; ((d1_ban_fn)D1P_FN_BAN)((void *)unit, on ? 1 : 0); }
 static int e_state(void *u, uint32_t mgr, int idx) { (void)u; return ((d1_state_fn)D1P_FN_STATE)((void *)mgr, idx, 0, NULL) & 0xFF; }
-/* the unit's own slot 0x68 (layer 0 of slot 0x6C), only when it is the checked 0x4BBA80: blend 0, from frame 0, flags 4 (as GetUp's entry) */
+/* the unit's own slot 0x68 (layer 0 of slot 0x6C), only when it is the checked 0x4BBA80: blend 10 frames for loop motions, 0 for get-up / freeze, from frame 0, flags 4 */
+typedef int (TC *d1_subplay_fn)(void *u, int layer, int motion, float blend, float frame, float speed, int flags);
 static int e_play(void *u, uint32_t unit, int motion, float speed)
 {
     (void)u;
     unsigned vt = rd32(unit), fn = vt ? rd32(vt + D1P_VT_PLAY) : 0;
     if (fn != D1P_FN_PLAY)
         return 0;
-    ((d1_play_fn)fn)((void *)unit, motion, 0.0f, 0.0f, speed, 4);
+    if (motion == D1P_MOT_KNEEL && rd32(vt + D1P_VT_PLAY + 4u) == 0x6B8CB0u) {
+        d1_subplay_fn sub = (d1_subplay_fn)0x6B8CB0u;
+        int r0 = sub((void *)unit, 0, D1P_MOT_KNEEL, 10.0f, 0.0f, speed, 4) & 0xFF;
+        if (r0)
+            sub((void *)unit, 1, D1P_MOT_KNEEL_UP, 10.0f, 0.0f, speed, 4);
+        return r0;
+    }
+    float blend = (speed > 0.0f && motion != D1P_MOT_GETUP_B && motion != D1P_MOT_GETUP_F) ? 0.2f : 0.0f;
+    ((d1_play_fn)fn)((void *)unit, motion, blend, 0.0f, speed, 4);
     return 1;
 }
 static const d1p_ops d1_ops = {NULL, e_rd, e_recover, e_ban, e_state, e_play};
+
+/* rel028: detect engine death beyond hp <= 0 (DeadSimple 0x32, DeadWait 0x33, E1C dead bit 0, or Ooze grab death 0x47 once dead bit sets or after 1500 ms) */
+static struct { unsigned u; uint32_t t; } d1_gd_seen[D1_N];
+static int d1_unit_dead_engine(unsigned u, uint32_t now)
+{
+    if (!u) return 0;
+    if (rdf(u + D1_HP_OFF) <= 0.0f) return 1;
+    uint32_t fl = rd32(u + D1P_FLAGS_OFF);
+    if ((fl & 1u) != 0u) return 1;
+    uint32_t mgr = rd32(u + D1P_MGR_OFF);
+    if (mgr >= 0x10000u) {
+        uint32_t cur = rd32(mgr + D1P_MGR_CUR);
+        if (cur == D1P_IDX_DEAD || cur == D1P_IDX_DEAD_WAIT)
+            return 1;
+        if (cur == D1P_IDX_GRAB_DEAD) {
+            int slot = -1;
+            for (int i = 0; i < D1_N; i++)
+                if (d1_gd_seen[i].u == u) { slot = i; break; }
+            if (slot < 0) {
+                slot = (d1_gd_seen[0].u == 0) ? 0 : 1;
+                d1_gd_seen[slot].u = u, d1_gd_seen[slot].t = now ? now : 1u;
+            }
+            if ((uint32_t)(now - d1_gd_seen[slot].t) >= 1500u)
+                return 1;
+            return 0;
+        }
+    }
+    for (int i = 0; i < D1_N; i++)
+        if (d1_gd_seen[i].u == u) d1_gd_seen[i].u = 0, d1_gd_seen[i].t = 0;
+    return 0;
+}
 
 static int d1_pose_ready(void)
 {
@@ -206,10 +246,25 @@ static void d1_call_stock_damage(unsigned unit, float dmg)
     ((d1_damage_fn)d1_tramp)((void *)unit, dmg);
 }
 
+/* rel028c (item B2): the human whose item menu is open in a split screen (the world keeps running for the other human) takes no damage meanwhile (split.c menu_world_frame) */
+static volatile unsigned d1_protect_unit;
+static volatile LONG d1_protect_n;
+void downed1_protect(unsigned unit)
+{
+    if (unit != d1_protect_unit) r1_log("downed1: damage protection of the open item menu's owner: %s (unit %08x), blows blocked so far %ld", unit ? "ON" : "off", unit ? unit : d1_protect_unit, (long)d1_protect_n);
+    d1_protect_unit = unit;
+}
+
 /* ---- the hit hook ---- */
 static void TC d1_hook_damage(void *self, float dmg)
 {
     unsigned unit = (unsigned)self;
+    if (unit && unit == d1_protect_unit && dmg > 0.0f) {
+        if (InterlockedIncrement(&d1_protect_n) <= 20)
+            r1_log("downed1: damage %.1f to the open item menu's owner (unit %08x) blocked", (double)dmg, unit);
+        d1_call_stock_damage(unit, 0.0f);
+        return;
+    }
     if (d1_god && unit && dmg > 0.0f) {
         unsigned cls = rd32(unit + 0xE28u), caller = (unsigned)(uintptr_t)__builtin_return_address(0);
         if ((cls & 0xF00F0000u) == 0x80010000u) {   /* a human (player class): no damage while the lab god mode is on */
@@ -289,9 +344,9 @@ static int d1_install(void)
 }
 
 /* the actions of the pair, applied to the human's unit (logic thread, outside the lock: the engine calls may come back into the game) */
-static void d1_apply(const d1_action *a, unsigned unit)
+static void d1_apply(const d1_action *a, unsigned unit, unsigned reviver)
 {
-    if (!unit)
+    if (!unit && a->act != D1_A_REVIVE_PLAY && a->act != D1_A_REVIVE_STOP)
         return;
     char line[200];
     switch (a->act) {
@@ -303,6 +358,8 @@ static void d1_apply(const d1_action *a, unsigned unit)
         break;
     }
     case D1_A_DIE: {
+        if (d1_pose_on && d1_pose_ready() && reviver && a->arg >= 0 && a->arg < D1_N)
+            d1p_revive_stop(&d1_ops, reviver, &d1_ph[a->arg]);
         float hp = rdf(unit + D1_HP_OFF);
         int r = -1;
         if (d1_pose_on && d1_pose_ready())
@@ -314,6 +371,8 @@ static void d1_apply(const d1_action *a, unsigned unit)
         break;
     }
     case D1_A_GET_UP: {
+        if (d1_pose_on && d1_pose_ready() && reviver && a->arg >= 0 && a->arg < D1_N)
+            d1p_revive_stop(&d1_ops, reviver, &d1_ph[a->arg]);
         int r = -1;
         if (d1_pose_on && d1_pose_ready())
             r = d1p_up(&d1_ops, unit, &d1_ph[a->who], D1_REVIVE_PCT);   /* the frozen get-up plays on; hp via the Raid revive function */
@@ -326,12 +385,20 @@ static void d1_apply(const d1_action *a, unsigned unit)
         d1_log("downed1: human %d is up again (%.0f%% hp), pose %s: %s", a->who, D1_REVIVE_PCT * 100.0f, r < 0 ? "off" : r == D1P_OK ? "get-up + hp" : "REFUSED", line);
         break;
     }
-    case D1_A_REVIVE_PLAY:
-        d1_log("downed1: human %d is being revived (no reviver pose: the Raid prompt is not used, see docs)", a->who);
+    case D1_A_REVIVE_PLAY: {
+        int r = -1;
+        if (d1_pose_on && d1_pose_ready() && reviver && a->arg >= 0 && a->arg < D1_N)
+            r = d1p_revive_play(&d1_ops, reviver, &d1_ph[a->arg]);
+        d1_log("downed1: human %d is being revived by human %d (pose %s)", a->who, a->arg, r < 0 ? "off" : r == D1P_OK ? "kneel 0x134" : "REFUSED");
         break;
-    case D1_A_REVIVE_STOP:
-        d1_log("downed1: revive of human %d stopped", a->who);
+    }
+    case D1_A_REVIVE_STOP: {
+        int r = -1;
+        if (d1_pose_on && d1_pose_ready() && reviver && a->arg >= 0 && a->arg < D1_N)
+            r = d1p_revive_stop(&d1_ops, reviver, &d1_ph[a->arg]);
+        d1_log("downed1: revive of human %d stopped (human %d pose %s)", a->who, a->arg, r < 0 ? "off" : "MoveState");
         break;
+    }
     default:
         break;
     }
@@ -496,9 +563,10 @@ static void d1_net_frame(lk_t *k, uint32_t now)
         d1_net_samples++;
     }
     d1n_present(&d1_net, present, now);
-    if (own && rdf(own + D1_HP_OFF) <= 0.0f && dl_state(&d1_net.d, me) != DL_DEAD)
+    if (own && d1_unit_dead_engine(own, now) && dl_state(&d1_net.d, me) != DL_DEAD)
         d1n_dead(&d1_net, now);   /* the engine killed him (no absorbed hit): the partner's rule learns it */
     d1n_hold(&d1_net, holding, in_range, now);
+    int own_reviving = own && pup && d1n_hold_running(&d1_net) && in_play;
     int own_down = own && d1n_own_down(&d1_net);
     if (own_down && rdf(own + D1_HP_OFF) != 1.0f)
         wrf(own + D1_HP_OFF, 1.0f);   /* a DOWN human stays at 1 hp: the regeneration does not raise him */
@@ -532,7 +600,8 @@ static void d1_net_frame(lk_t *k, uint32_t now)
             x.act = a->act == D1N_A_GO_DOWN ? D1_A_GO_DOWN : a->act == D1N_A_DIE ? D1_A_DIE : a->act == D1N_A_GET_UP ? D1_A_GET_UP
                   : a->act == D1N_A_REVIVE_PLAY ? D1_A_REVIVE_PLAY : a->act == D1N_A_REVIVE_STOP ? D1_A_REVIVE_STOP : D1_A_HOLD_RESET;
             x.who = me, x.arg = a->arg;
-            d1_apply(&x, own);
+            unsigned rev = (a->arg == me) ? own : (a->arg == other) ? pup : 0;
+            d1_apply(&x, own, rev);
             break;
         }
         case D1N_A_PUP_DOWN: {
@@ -542,6 +611,8 @@ static void d1_net_frame(lk_t *k, uint32_t now)
             break;
         }
         case D1N_A_PUP_UP: {
+            if (d1_pose_on && d1_pose_ready() && own)
+                d1p_revive_stop(&d1_ops, own, &d1_ph[me]);
             int r = d1_pose_on && d1_pose_ready() && pup ? d1p_up(&d1_ops, pup, &d1_ph[other], D1_REVIVE_PCT) : -1;
             d1_unit_line(pup, line, sizeof line);
             d1_log("downed1: net: the partner (slot %d) is up again: his puppet %s: %s", other, r < 0 ? "not posed" : r == D1P_OK ? "gets up" : "REFUSED", line);
@@ -549,6 +620,8 @@ static void d1_net_frame(lk_t *k, uint32_t now)
             break;
         }
         case D1N_A_PUP_DIE: {
+            if (d1_pose_on && d1_pose_ready() && own)
+                d1p_revive_stop(&d1_ops, own, &d1_ph[me]);
             int r = d1_pose_on && d1_pose_ready() && pup ? d1p_die(&d1_ops, pup, &d1_ph[other]) : -1;
             d1_unit_line(pup, line, sizeof line);
             d1_log("downed1: net: the partner (slot %d) is DEAD on his PC: his puppet %s: %s", other, r < 0 ? "not posed" : r == D1P_OK ? "death state 0x32" : "REFUSED", line);
@@ -571,6 +644,14 @@ static void d1_net_frame(lk_t *k, uint32_t now)
     } else if (!d1_hpwatch_done && d1_hpwatch_until) {
         d1_hpwatch_done = 1;
         d1_log("downed1: net: the partner (slot %d) after the revive: no STATE with hp > 1 within 6 s", other);
+    }
+    if (d1_pose_on && d1_pose_ok == 1 && own) {
+        if (own_reviving && !d1_ph[me].reviving)
+            d1p_revive_play(&d1_ops, own, &d1_ph[me]);
+        else if (!own_reviving && d1_ph[me].reviving)
+            d1p_revive_stop(&d1_ops, own, &d1_ph[me]);
+        else if (d1_ph[me].reviving && !d1_ph[me].revive_posed)
+            d1p_revive_keep(&d1_ops, own, &d1_ph[me]);
     }
     if (d1_pose_on && d1_pose_ok == 1) {   /* the poses hold while down: put back what a herb, a cutscene or a reset changed */
         int ks[2] = {me, other};
@@ -631,7 +712,7 @@ static void d1_frame(void)
      * goes in only when something uses it: a solo game is not patched */
     lk_t *k0 = net1_link_peek();
     int net_on = k0 && net1_session_active(), net_rule = d1_on && net_on && (d1_session_flags(k0) & CP_SESS_DOWNED);
-    if (!d1_hooked && !d1_hook_failed && (d1_god || (d1_local && (d1_env_forced || split_is_active())) || net_rule) && !d1_install())   /* rel026: a solo game is not patched */
+    if (!d1_hooked && !d1_hook_failed && (d1_god || d1_protect_unit || (d1_local && (d1_env_forced || split_is_active())) || net_rule) && !d1_install())   /* rel026: a solo game is not patched */
         d1_hook_failed = 1;   /* the bytes differ or the memory is not writable: the rule stays off for this run */
     if (!d1_on)
         return;               /* only the lab god mode: the hook is in, no rule */
@@ -652,8 +733,26 @@ static void d1_frame(void)
             r1_log("downed1: network session over: back to the local rule");
         }
     }
-    if (!d1_local)
+    if (!d1_local) {
+        if (split_is_active()) {   /* rel028: even with Downed/Revive OFF, P2 dying (incl. Ooze grab 0x47) must unstick P2 and trigger Game Over on P1 */
+            capture_state_t st;
+            capture_get_state(&st);
+            if (st.game_mode == 0 && st.role[0].enabled && st.role[1].enabled) {
+                unsigned u0 = st.role[0].unit, u1 = st.role[1].unit;
+                uint32_t now = GetTickCount();
+                if (u0 > 0x10000u && u1 > 0x10000u && d1_unit_dead_engine(u1, now)) {
+                    if (d1_pose_on && d1_pose_ready()) {
+                        uint32_t mgr1 = rd32(u1 + D1P_MGR_OFF);
+                        if (mgr1 >= 0x10000u && rd32(mgr1 + D1P_MGR_CUR) == D1P_IDX_GRAB_DEAD)
+                            d1p_die(&d1_ops, u1, &d1_ph[1]);
+                        if (!d1_unit_dead_engine(u0, now))
+                            d1p_die(&d1_ops, u0, &d1_ph[0]);
+                    }
+                }
+            }
+        }
         return;   /* ep1-flow: the local split rule is the lab's (REV1_DOWNED=1), as before */
+    }
     capture_state_t st;
     capture_get_state(&st);
     unsigned units[D1_N] = {0, 0};
@@ -698,7 +797,7 @@ static void d1_frame(void)
         unsigned u = units[k];
         if (!u)
             continue;
-        if (rdf(u + D1_HP_OFF) <= 0.0f)   /* the engine killed him (no absorbed hit): the other PC's rule learns it */
+        if (d1_unit_dead_engine(u, now))   /* rel028: hp <= 0, dead bit, DeadSimple/DeadWait, or Ooze grab death 0x47 */
             d1_dead(&d1_pair, k, now);
         unsigned other = units[1 - k];
         int in_range = other && dist_sq(u, other) <= D1_REACH * D1_REACH;
@@ -725,9 +824,22 @@ static void d1_frame(void)
     LeaveCriticalSection(&d1_cs);
     if (cue_k >= 0 && !(still[0] && still[1])) menu_strip_down(2, cue_secs);
 
-    for (int i = 0; i < nacts; i++)
-        d1_apply(&acts[i], units[acts[i].who]);
-    if (d1_pose_on && d1_pose_ok == 1)   /* the pose holds while he is down: put back what a herb, a cutscene or a reset changed */
+    for (int i = 0; i < nacts; i++) {
+        unsigned rev = (acts[i].arg >= 0 && acts[i].arg < D1_N) ? units[acts[i].arg] : 0;
+        d1_apply(&acts[i], units[acts[i].who], rev);
+    }
+    /* rel028: if P2 died (especially trapped in Ooze grab death 0x47), ensure P2 exits 0x47 -> 0x32 and P1 also dies so Game Over appears */
+    if (units[1] && d1_unit_dead_engine(units[1], now) && d1_pose_on && d1_pose_ready()) {
+        uint32_t mgr1 = rd32(units[1] + D1P_MGR_OFF);
+        if (mgr1 >= 0x10000u && rd32(mgr1 + D1P_MGR_CUR) == D1P_IDX_GRAB_DEAD)
+            d1p_die(&d1_ops, units[1], &d1_ph[1]);
+        if (units[0] && !d1_unit_dead_engine(units[0], now))
+            d1p_die(&d1_ops, units[0], &d1_ph[0]);
+    }
+    if (d1_pose_on && d1_pose_ok == 1) {   /* the pose holds while he is down: put back what a herb, a cutscene or a reset changed */
+        for (int k = 0; k < D1_N; k++)
+            if (units[k] && d1_ph[k].reviving && !d1_ph[k].revive_posed)
+                d1p_revive_keep(&d1_ops, units[k], &d1_ph[k]);
         for (int k = 0; k < D1_N; k++) {
             if (!still[k])
                 continue;
@@ -738,6 +850,7 @@ static void d1_frame(void)
                 d1_log("downed1: human %d pose:%s%s%s: %s", k, did & 1 ? " landed, lying (get-up frozen)" : "", did & 2 ? " put back lying" : "", did & 4 ? " ban again" : "", line);
             }
         }
+    }
 }
 
 /* console (logic thread): downed [status] | down <k> | pose <k> down|keep|up|die (lab: the pose alone, no rule) */

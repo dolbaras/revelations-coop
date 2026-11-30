@@ -18,7 +18,7 @@
 
 int puppet_scene_now(unsigned *flags);       /* puppet_game.c: this PC's own scene flags (CP_SF_LOADING / CUTSCENE / PAUSED), 1 = fresh */
 int puppet_partner_flags(unsigned *flags);   /* puppet_game.c: the partner's newest pad / STATE flags (CP_SF_*), 1 = fresh */
-static volatile int f_pmot = 1, f_pmtrav = 0;
+static volatile int f_pmot = 1, f_pmtrav = 0, f_pmidx = 1;   /* rel028c: `world set pmidx 0|1` the by-index states */
 static int pm_par_bound;                     /* we bound the puppet's bank-0xE params too (released with the list) */
 static pm_tx PMT;
 static pm_rx PMR;
@@ -30,6 +30,15 @@ static uint32_t pm_last_ms, pm_unit;      /* the puppet unit the receiver's stat
 static struct { unsigned tx, tx_fail, rx, bad, reqs, req_refused, binds, bind_refused, params, motions, mot_refused, drops, lines, unfreezes; } PMS;
 typedef void (TC *pm_bind_fn)(void *unit, uint32_t res, unsigned bank);
 
+static const char *pm_tag_name(unsigned tag)   /* rel028c: a mirrored interaction state's name, or "lower state index N" for the by-index tags */
+{
+    static char nb[2][40];
+    static int k;
+    if (tag < PM_T_N) return pm_states[tag].name;
+    char *o = nb[k++ & 1];
+    snprintf(o, 40, "lower state index %u", tag >= PM_T_IDX_BASE ? tag - PM_T_IDX_BASE : tag);
+    return o;
+}
 static void pm_resolve(void)
 {
     if (pm_ids_done) return;
@@ -207,7 +216,7 @@ static void pm_motion(uint32_t unit)
     ops_leave();
     PMS.motions++;
     if (PMS.lines++ < 300)
-        wlog("pmot: puppet %08x plays the partner's %s motion %04x from frame %.1f (speed %.2f)", (unsigned)unit, PMR.cur.tag < PM_T_N ? pm_states[PMR.cur.tag].name : "?", l->id, (double)l->frame, (double)sp);
+        wlog("pmot: puppet %08x plays the partner's %s motion %04x from frame %.1f (speed %.2f)", (unsigned)unit, pm_tag_name(PMR.cur.tag), l->id, (double)l->frame, (double)sp);
 }
 
 /* the receiver (op_ext, logic thread, model lock) */
@@ -242,6 +251,11 @@ static void pmot_pass(uint32_t now)
     uint32_t me = 0;
     if (f_pmot && wh_player_by_slot(&MEM, (unsigned)g_own, &me) && me) {
         int tag = pm_tag_of(cur_state(me));
+        if (tag < 0) {   /* rel028c: the states mirrored by index (item use, dodge, melee techs, hit reactions, get-up) */
+            uint32_t mg = rd32(me + WH_U_MACHINE);
+            int ix = mg && rd32(mg + 0x14) ? (int)rd32(mg + 0x3C) : -1;
+            if (f_pmidx && ix >= 0 && ix < 64 && pm_idx_mirrored(ix)) tag = PM_T_IDX_BASE + ix;
+        }
         pm_layer l0, l1;
         pm_read_layer(me, 0, &l0), pm_read_layer(me, 1, &l1);
         pm_msg src, m;
@@ -253,7 +267,7 @@ static void pmot_pass(uint32_t now)
             if (w1_send_ext(&N.w, CP_W1_PMOT, buf, PM_LEN)) PMS.tx++;
             else PMS.tx_fail++;
             if (m.kind != PM_KEEP && PMS.lines++ < 300)
-                wlog("pmot: this PC's human %s %s (motion %04x%s): told the partner (event %u)", m.kind == PM_BEGIN ? "begins" : m.kind == PM_END ? "ends" : "goes on in", m.tag < PM_T_N ? pm_states[m.tag].name : "?",
+                wlog("pmot: this PC's human %s %s (motion %04x%s): told the partner (event %u)", m.kind == PM_BEGIN ? "begins" : m.kind == PM_END ? "ends" : "goes on in", pm_tag_name(m.tag),
                      m.l0.id, m.has_src ? ", bank 0xE of an object" : "", m.ev);
         }
     }
@@ -271,12 +285,12 @@ static void pmot_pass(uint32_t now)
     int a = pm_rx_step_f(&PMR, pidx, hold, frozen, now);
     if (PMR.adopted != adopt0 && PMS.lines++ < 300)
         wlog("pmot: puppet %08x already waits in an EventWaitState of this PC's own code (not ours, no hold here, the partner acts on his PC): the mirror takes it for the partner's %s (event %u)",
-             (unsigned)pu, PMR.cur.tag < PM_T_N ? pm_states[PMR.cur.tag].name : "?", (unsigned)PMR.ev);
+             (unsigned)pu, pm_tag_name(PMR.cur.tag), (unsigned)PMR.ev);
     if (PMR.refused_busy != busy0 && pm_busy_ev != PMR.ev && PMS.lines++ < 300) {   /* once per event of the partner */
         char nb[48];
         pm_busy_ev = PMR.ev;
         wlog("pmot: puppet %08x is busy in his lower state %s: the partner's %s (event %u) is not mirrored while it lasts", (unsigned)pu, pm_state_name(pu, nb, sizeof nb),
-             PMR.cur.tag < PM_T_N ? pm_states[PMR.cur.tag].name : "?", (unsigned)PMR.ev);
+             pm_tag_name(PMR.cur.tag), (unsigned)PMR.ev);
     }
     if (a & PM_A_DROP) {
         PMS.drops++;

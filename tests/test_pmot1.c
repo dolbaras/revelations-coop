@@ -313,6 +313,27 @@ int main(void)
     CHECK(!pm_dec(b, PM_LEN - 1, &d));
     b[4] = PM_T_N;
     CHECK(!pm_dec(b, PM_LEN, &d));
+    /* rel028c: the by-index tags (64 + lower state index): item use 1, dodge 17..19, techs 20..22, hit reactions 23..49, get-up 59 / 60; walk 5, dead 50..58, move 5 and the unknown are refused */
+    for (int ix = 0; ix < 64; ix++) {
+        pm_enc(b, &m), b[4] = (uint8_t)(PM_T_IDX_BASE + ix);
+        int want = ix == 1 || (ix >= 17 && ix <= 49) || ix == 59 || ix == 60;
+        CHECK((pm_dec(b, PM_LEN, &d) != 0) == want);
+        CHECK(pm_idx_mirrored(ix) == want);
+    }
+    pm_enc(b, &m), b[4] = 128;
+    CHECK(!pm_dec(b, PM_LEN, &d));
+    pm_enc(b, &m), b[4] = (uint8_t)(PM_T_N + 1);
+    CHECK(!pm_dec(b, PM_LEN, &d));
+    {
+        pm_tx tt;
+        pm_tx_reset(&tt);
+        pm_layer l0 = {0x0450, 0, 0, 1}, l1 = {0x0550, 0, 0, 1};
+        pm_msg om, dm;
+        uint8_t wb[PM_LEN];
+        CHECK(pm_tx_step(&tt, PM_T_IDX_BASE + 30, &l0, &l1, NULL, 5, &om) && om.kind == PM_BEGIN && om.tag == PM_T_IDX_BASE + 30);
+        CHECK(pm_enc(wb, &om) == PM_LEN && pm_dec(wb, PM_LEN, &dm) && dm.tag == PM_T_IDX_BASE + 30 && dm.l0.id == 0x0450);
+        CHECK(pm_tx_step(&tt, -1, &l0, &l1, NULL, 400, &om) && om.kind == PM_END);
+    }
     pm_enc(b, &m), b[34] = 2;
     CHECK(!pm_dec(b, PM_LEN, &d));
     m.l0.frame = 1.0e9f, pm_enc(b, &m);

@@ -246,6 +246,11 @@ static void run(const char *cmd, char *out, int size)
         sscanf(arg, "%d %d %d", &dx, &dy, &wh);
         inject_mouse_move(dx, dy, wh);
         snprintf(out, size, "mouse moved %d %d %d", dx, dy, wh);
+    } else if (!strcmp(name, "mousehold")) {   /* rel028c LAB: mousehold <dx> <dy> <ms>: that delta in EVERY read of the mouse for ms (a real mouse = a delta per frame) */
+        int dx = 0, dy = 0, ms = 1000;
+        sscanf(arg, "%d %d %d", &dx, &dy, &ms);
+        inject_mouse_hold(dx, dy, ms);
+        snprintf(out, size, "mouse held %d %d for %d ms", dx, dy, ms);
     } else if (!strcmp(name, "mbtn")) {    /* mbtn <0 left|1 right|2 middle> [ms=120] */
         int n = 0, ms = 120;
         sscanf(arg, "%d %d", &n, &ms);

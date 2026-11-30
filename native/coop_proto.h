@@ -82,7 +82,8 @@ enum cp_state_flags {
 
 /* the flags a CP_PAD carries (the sender's hold conditions, see puppet1.h); the rest of cp_state_flags is STATE only. Revelations 1 reads cp_state like this: pos = unit +0x40..,
  * yaw = +0x1180, action = upper-body state id (low byte) | mode +0xF08 (second byte), hp / hpmax = +0xE38 / +0xE40, pstate = +0xF3C, ctrl = +0xF44, weapon = bag slot +0xD4;
- * aim, aimv, elev stay 0 (the pad record carries the aim). The size stays 60 bytes. */
+ * aim, aimv, elev: 0 up to 0.2.7 (the pad record carries the aim); from rel028c aim = the unit's facing yaw in degrees (quaternion yaw, 0 = +z), aimv = (sin, 0, cos) of it, elev = the current weapon's
+ * barrel pitch * 100 while aiming. A sender that sends aimv of length 0 sends no facing (older peers). The size stays 60 bytes, the protocol version is unchanged. */
 #define CP_PAD_FLAGS_MASK (CP_SF_DEAD | CP_SF_DOWN | CP_SF_LOADING | CP_SF_CUTSCENE | CP_SF_PAUSED | CP_SF_HELD)
 
 /* event kinds (CP_EVENT); only the envelope is implemented, bodies are documented in docs/protocol.md */

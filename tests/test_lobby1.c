@@ -889,7 +889,7 @@ static void test_strips(void)
             l1_strip_text(&in, lang, out, sizeof out, &kind);
             CHECKF(utf8_ok(out) && strlen(out) < sizeof out - 1 && !strstr(out, "%s") && !strchr(out, '$'), "strip %d lang %d: %s", k, lang, out);
             CHECKF((k == L1G_NONE) == (out[0] == 0), "strip %d lang %d empty", k, lang);
-            if (k == L1G_WAIT_LOAD || k == L1G_SILENT || k == L1G_PARTNER_LEFT || k == L1G_GUEST_HOLD || k == L1G_HOST_GO || k == L1G_SOLO_WATCH || k == L1G_CONT_ROLES || k == L1G_CUT_WAIT || k == L1G_CUT_PARTNER_SKIP || k == L1G_CUT_SELF_SKIP) CHECKF(strstr(out, "Lissa") != NULL, "strip %d lang %d lacks the name: %s", k, lang, out);
+            if (k == L1G_WAIT_LOAD || k == L1G_SILENT || k == L1G_PARTNER_LEFT || k == L1G_GUEST_HOLD || k == L1G_HOST_GO || k == L1G_SOLO_WATCH || k == L1G_SPLIT_SOLO || k == L1G_CONT_ROLES || k == L1G_CUT_WAIT || k == L1G_CUT_PARTNER_SKIP || k == L1G_CUT_SELF_SKIP) CHECKF(strstr(out, "Lissa") != NULL, "strip %d lang %d lacks the name: %s", k, lang, out);
             if (k == L1G_SILENT || k == L1G_DOWN_SELF || k == L1G_DOWN_PARTNER) CHECKF(strstr(out, "37") != NULL, "strip %d lang %d lacks the seconds", k, lang);
             CHECKF(kind == L1S_INFO || kind == L1S_WARN, "strip %d kind %d", k, kind);
         }

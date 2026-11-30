@@ -86,6 +86,16 @@ void inject_mouse_move(int dx, int dy, int wheel)
     InterlockedAdd(&mouse_dx, dx), InterlockedAdd(&mouse_dy, dy), InterlockedAdd(&mouse_dz, wheel);
 }
 
+/* rel028c LAB (item C): the engine turns a mouse delta into the right stick for ONE frame (sMouse_vf6 refills +0x2C / +0x30 every frame, sGameMouse_vf6 derives its per-frame direction bits from
+ * them), so a single `mouse dx dy` is one frame of stick = a fraction of a degree. A real mouse delivers a delta in every frame: this holds dx / dy for ms, added to every read of the mouse. */
+static volatile LONG mhold_dx, mhold_dy;
+static volatile DWORD mhold_until;
+void inject_mouse_hold(int dx, int dy, int ms)
+{
+    used = 1;
+    mhold_dx = dx, mhold_dy = dy, mhold_until = ms > 0 ? (GetTickCount() + (DWORD)ms) | 1 : 0;
+}
+
 void inject_mouse_button(int n, int ms)
 {
     used = 1;
@@ -150,6 +160,8 @@ void inject_apply_mouse(void *data, unsigned size)
         return;
     LONG *l = (LONG *)data;
     l[0] += InterlockedExchange(&mouse_dx, 0), l[1] += InterlockedExchange(&mouse_dy, 0), l[2] += InterlockedExchange(&mouse_dz, 0);
+    if (mhold_until && (LONG)(mhold_until - GetTickCount()) > 0)
+        l[0] += mhold_dx, l[1] += mhold_dy;
     unsigned char *b = (unsigned char *)data + 12;
     for (int i = 0; i < (size == 16 ? 4 : 8); i++)
         if (mbtn_down(i))

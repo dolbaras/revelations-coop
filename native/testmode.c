@@ -866,6 +866,16 @@ static HWND WINAPI hook_GetForegroundWindow(void)
     return background && game_window ? game_window : w;   /* the game keeps "my window is the foreground window" (obj+0x285E1) and ignores input without it */
 }
 
+/* rel028c LAB (item 10): the engine's mouse look is most probably gated by "my window is the active window" like the pads are by the foreground test; a background lab run is
+ * told it is (REV1_BACKGROUND only; a player's game never gets here). */
+typedef HWND (WINAPI *GetActiveWindow_t)(void);
+static GetActiveWindow_t real_GetActiveWindow;
+static HWND WINAPI hook_GetActiveWindow(void)
+{
+    HWND w = real_GetActiveWindow();
+    return background && game_window ? game_window : w;
+}
+
 /* ---- message boxes and dialogs: always logged (a start that waits on one shows nothing else) ---- */
 typedef int (WINAPI *MessageBoxA_t)(HWND, LPCSTR, LPCSTR, UINT);
 typedef int (WINAPI *MessageBoxW_t)(HWND, LPCWSTR, LPCWSTR, UINT);
@@ -1130,7 +1140,10 @@ void testmode_install(void)
     real_ClipCursor = (ClipCursor_t)r1_patch_iat("USER32.dll", "ClipCursor", (void *)hook_ClipCursor);
     real_SetCursorPos = (SetCursorPos_t)r1_patch_iat("USER32.dll", "SetCursorPos", (void *)hook_SetCursorPos);
     if (background)
+    {
         real_GetForegroundWindow = (GetForegroundWindow_t)r1_patch_iat("USER32.dll", "GetForegroundWindow", (void *)hook_GetForegroundWindow);
+        real_GetActiveWindow = (GetActiveWindow_t)r1_patch_iat("USER32.dll", "GetActiveWindow", (void *)hook_GetActiveWindow);
+    }
     r1_log("test mode: pos=%d,%d (%s) size=%dx%d (%s) background=%d adapter=%s", win_x, win_y, have_pos ? "on" : "off", win_w, win_h,
            have_size ? "on" : "off", background, adapter_mode[0] ? adapter_mode : "game's");
 }

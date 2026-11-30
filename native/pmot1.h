@@ -49,6 +49,7 @@ enum { PM_BEGIN = 1, PM_MOT = 2, PM_KEEP = 3, PM_END = 4 };
 enum {
     PM_T_PICKUP = 0, PM_T_PICKUP_UW, PM_T_PICKUP_WS, PM_T_KNOB, PM_T_KNOBLOOP, PM_T_DOOROPEN, PM_T_LEVERON, PM_T_LEVEROFF, PM_T_FLOORLEVEROFF, PM_T_DG_START, PM_T_DG_MOVE,
     PM_T_DG_WAIT, PM_T_DG_END, PM_T_PRESS_START, PM_T_PRESS_LOOP, PM_T_PRESS_END, PM_T_WEAPONBOX,
+    PM_T_ABOUTFACE,   /* rel028c: the quick turn-around (space on the keyboard; lower state 6): live n28c1 the guest's AboutFaceState was not shown on the host's puppet at all */
     PM_T_N_INTERACT,
     /* traversal (`world set pmtrav 1`, default off: not proven live) */
     PM_T_LADDER = PM_T_N_INTERACT, PM_T_WATERLADDER, PM_T_CLIMBLOW, PM_T_CLIMBHIGH, PM_T_CLIMBOVER, PM_T_JUMPDOWN, PM_T_JUMPDOWNLOW, PM_T_JUMPWATER, PM_T_JUMPACROSS, PM_T_WATERCLIMB,
@@ -60,7 +61,7 @@ static const pm_state_def pm_states[PM_T_N] = {
     {0x01175800u, "PlayerHandKnobLoopState"}, {0x01175880u, "PlayerOpeningDoorState"}, {0x01176AB4u, "PlayerLeverOnMoveState"}, {0x01176B74u, "PlayerLeverOffMoveState"},
     {0x01176BC0u, "PlayerFloorLeverOffMoveState"}, {0x01176480u, "PlayerDoorGimmickStartState"}, {0x01176440u, "PlayerDoorGimmickMoveState"},
     {0x011764E0u, "PlayerDoorGimmickWaitState"}, {0x01176460u, "PlayerDoorGimmickEndState"}, {0x0117924Cu, "PlayerPressOMStartState"}, {0x0117926Cu, "PlayerPressOMLoopState"},
-    {0x011792ACu, "PlayerPressOMEndState"}, {0x0117A1ECu, "PlayerWeaponBoxOpenState"},
+    {0x011792ACu, "PlayerPressOMEndState"}, {0x0117A1ECu, "PlayerWeaponBoxOpenState"}, {0x0117A914u, "AboutFaceState"},
     {0x0117A364u, "ClimbLadderState"}, {0x0117A564u, "WaterClimbLadderState"}, {0x0117A464u, "ClimbWallLow"}, {0x0117A3C4u, "ClimbWallHigh"}, {0x0117A384u, "ClimbOver"},
     {0x0117A444u, "JumpDownState"}, {0x0117A544u, "JumpDownLowState"}, {0x0117A3A4u, "JumpDownToWaterState"}, {0x0117A584u, "JumpAcrossState"}, {0x0117A3E4u, "WaterClimbState"},
 };
@@ -89,9 +90,10 @@ static inline unsigned pm_enc(uint8_t *b, const pm_msg *m)
     return PM_LEN;
 }
 static inline int pm_layer_ok(const pm_layer *l) { return isfinite(l->blend) && isfinite(l->frame) && isfinite(l->speed) && fabsf(l->frame) < 1.0e6f && fabsf(l->speed) < 100.0f && l->blend >= 0.0f && l->blend < 1000.0f; }
+static inline int pm_tag_valid(unsigned tag);
 static inline int pm_dec(const uint8_t *b, unsigned len, pm_msg *m)
 {
-    if (!b || len != PM_LEN || b[0] != PM_VER || b[1] < PM_BEGIN || b[1] > PM_END || b[4] >= PM_T_N) return 0;
+    if (!b || len != PM_LEN || b[0] != PM_VER || b[1] < PM_BEGIN || b[1] > PM_END || !pm_tag_valid(b[4])) return 0;
     memset(m, 0, sizeof *m);
     m->kind = b[1], m->ev = b[2], m->seq = b[3], m->tag = b[4];
     m->l0.id = (uint16_t)(b[5] | (b[6] << 8)), m->l0.blend = pm_getf(b + 7), m->l0.frame = pm_getf(b + 11), m->l0.speed = pm_getf(b + 15);
@@ -102,6 +104,13 @@ static inline int pm_dec(const uint8_t *b, unsigned len, pm_msg *m)
     return 1;
 }
 static inline int pm_needs_bank(uint16_t id) { return id != 0xFFFF && (id >> 8) == PM_BANK_EVENT; }
+
+/* rel028c (A2): lower states mirrored BY STATE INDEX (the player's lower table 0x1137498, read live in rel028c: 1 WaitUpperUseState (item / herb use), 17-19 EludeLeft / Right / Turn (the dodge), 20-22 the melee tech
+ * states (Charge / Quint / Blow), 23-49 the Damage states (DamageSimpleState<..> x 21, DamageFootInjuryState x 2, DamageBrowState x 6: the hit reactions), 59 / 60 GetUpBackward / Forward). The tag on the wire is
+ * 64 + index. The partner's blows on his puppet are dropped on this PC, so no reaction ever played there; the mirror plays the sender's motion. Dead states (50-58) stay with the downed rule. */
+#define PM_T_IDX_BASE 64
+static inline int pm_idx_mirrored(int idx) { return idx == 1 || (idx >= 17 && idx <= 49) || idx == 59 || idx == 60; }
+static inline int pm_tag_valid(unsigned tag) { return tag < PM_T_N || (tag >= PM_T_IDX_BASE && tag < PM_T_IDX_BASE + 64 && pm_idx_mirrored((int)(tag - PM_T_IDX_BASE))); }
 
 /* ---------------------------------------------------------------- the sender (the PC whose own human interacts) */
 typedef struct {

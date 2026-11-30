@@ -24,6 +24,7 @@
 #include <math.h>
 
 #define IA_REACH 450.0f        /* the other human operates an object this close (xz) and nearer than the first human */
+#define IA_SW_REACH 180.0f     /* rel028: elevator / load-room switches use tighter reach and zero hysteresis so P2 standing behind P1 never steals P1's panel prompt */
 #define IA_KEEP 800.0f         /* ... and keeps it while he is this close and not farther than IA_STICK behind the first human (the door's opening takes seconds) */
 #define IA_STICK 200.0f        /* (the old stickiness: replaced by IA_HYST for an idle object, kept as the busy object's rule) */
 #define IA_HYST 30.0f          /* an idle object changes hands when the other human is more than this much farther than the first one (sd14: the door he used stayed his for 100 u behind) */
@@ -54,6 +55,23 @@ static inline int ia_pick(float d_own, float dy_own, float d_other, float dy_oth
     if (prev_other) return d_other <= IA_REACH + IA_HYST && (!own_ok || d_other <= d_own + IA_HYST);
     return d_other <= IA_REACH && (!own_ok || d_other < d_own);
 }
+static inline int ia_pick_ex(float d_own, float dy_own, float d_other, float dy_other, int prev_other, int busy, int is_switch)
+{
+    if (!is_switch)
+        return ia_pick(d_own, dy_own, d_other, dy_other, prev_other, busy);
+    if (d_other < 0.0f || fabsf(dy_other) > IA_DY) return 0;
+    int own_ok = d_own >= 0.0f && fabsf(dy_own) <= IA_DY;
+    if (prev_other && busy) return d_other <= IA_KEEP;
+    return d_other <= IA_SW_REACH && (!own_ok || d_other < d_own);
+}
+
+/* rel028b (issue #3 Ep 4-1 / 2-1, lab proof 2026-11-30): an object counts as BUSY (stays with the human who has it, up to IA_KEEP) only while that human is really in an interaction (his state machine is in an
+ * object-event state or has a state request pending). The old rule "state id != the doors' closed id" made every object whose IDLE state has another id busy for ever: the elevator console
+ * (uExpFacilityBElevatorSwitch idle id 4cb8cafc), the item boxes (39692bc8), the two-person shutters (2fd689d8) stayed with the human who came near first and the first human's prompt was hidden. */
+static inline int ia_busy(unsigned state_id, unsigned closed_id, int other_in_event)
+{
+    return state_id != 0u && state_id != closed_id && other_in_event;
+}
 
 static inline int ia_find(const ia_tab *t, uint32_t unit)
 {
@@ -71,7 +89,7 @@ static inline int ia_find_mgr(const ia_tab *t, uint32_t mgr)
 
 /* a pass over the objects: fills `out` with the objects the other human operates (previous = the table of the last pass, for the stickiness). Returns the count. */
 typedef struct { uint32_t unit, mgr; float x, y, z; uint8_t item; uint8_t busy; } ia_obj;   /* busy: its state machine is not idle (a door that is opening) */
-static inline unsigned ia_build(ia_tab *out, const ia_tab *prev, const ia_obj *objs, unsigned n, const float own[3], int own_ok, const float other[3], int other_ok)
+static inline unsigned ia_build_ex(ia_tab *out, const ia_tab *prev, const ia_obj *objs, unsigned n, const float own[3], int own_ok, const float other[3], int other_ok, const uint8_t *is_sw)
 {
     out->n = 0;
     if (!other_ok) return 0;
@@ -84,11 +102,15 @@ static inline unsigned ia_build(ia_tab *out, const ia_tab *prev, const ia_obj *o
             d_own = sqrtf(dx * dx + dz * dz), dy_own = own[1] - objs[i].y;
         }
         int was = prev && ia_find(prev, objs[i].unit) >= 0;
-        if (!ia_pick(d_own, dy_own, d_other, dyo, was, objs[i].busy)) continue;
+        if (!ia_pick_ex(d_own, dy_own, d_other, dyo, was, objs[i].busy, is_sw && is_sw[i])) continue;
         ia_ent *e = &out->e[out->n++];
         e->unit = objs[i].unit, e->mgr = objs[i].mgr, e->pos[0] = objs[i].x, e->pos[1] = objs[i].y, e->pos[2] = objs[i].z, e->other = 1, e->item = objs[i].item;
     }
     return out->n;
+}
+static inline unsigned ia_build(ia_tab *out, const ia_tab *prev, const ia_obj *objs, unsigned n, const float own[3], int own_ok, const float other[3], int other_ok)
+{
+    return ia_build_ex(out, prev, objs, n, own, own_ok, other, other_ok, NULL);
 }
 
 /* the view bits (unit+0xC bits 16..25) of the prompt icon an object / item shows: the icon is made when the command first starts, with the mask of the view being created (viewport 0 for the
@@ -117,6 +139,33 @@ static inline int ia_event_scope(int live, int is_other, unsigned table_n, int c
 static inline int ia_central_ctx(unsigned other_btn, unsigned own_btn, unsigned operates)
 {
     return operates > 0 && (other_btn & IA_BTN_MASK) != 0 && (own_btn & IA_BTN_MASK) == 0;
+}
+/* rel028 (issue #3 Ep 1-1 / Raid): grab-escape QTEs use the left stick as well as face buttons; allow stick deflection when other owns a QTE. */
+static inline int ia_central_ctx_ex(unsigned other_btn, unsigned own_btn, unsigned operates, int other_stick, int other_qte)
+{
+    if (other_qte && other_stick && (own_btn & IA_BTN_MASK) == 0)
+        return 1;
+    return ia_central_ctx(other_btn, own_btn, operates);
+}
+
+/* rel028 (issue #3): sArrange+0xA8 (list 1) holds both items (0x8004xxxx) and ground sub-weapons (uWpGnd*: 0x8005xxxx), both using embedded cmd +0xFB0. */
+static inline int ia_list_cls_ok(int list_idx, unsigned cls)
+{
+    unsigned base = cls & 0xF00F0000u;
+    if (list_idx == 2)   /* rel028b: sArrange +0x94 = the ground weapons (uWpGnd*), found live; the earlier widening of the +0xA8 list never saw them */
+        return base == 0x80050000u;
+    return list_idx == 0 ? base == 0x80060000u : (base == 0x80040000u || base == 0x80050000u);
+}
+/* rel028 (issue #3 Ep 2-1): uDoor2pBase & subclasses natively coordinate both P1 (0x67AF10) and P2 (0x67D850); single-player takeover steals the icon and cancels P1's wait state. */
+static inline int ia_is_door2p_vt(unsigned vt)
+{
+    return vt == 0x01038BC8u || vt == 0x01038528u || vt == 0x01038900u || vt == 0x01050690u ||
+           vt == 0x01038060u || vt == 0x01042E40u || vt == 0x01043180u || vt == 0x01042FE0u || vt == 0x010366B8u;
+}
+/* rel028 (issue #3 Ep 4-1): elevator / room-load switches (uCommonElevatorSwitch / uOMElevatorSwitch / uLoadRoomSwitch). */
+static inline int ia_is_switch_vt(unsigned vt)
+{
+    return vt == 0x01041BE0u || vt == 0x01041E20u || vt == 0x01042080u || vt == 0x010422B8u || vt == 0x01053420u;
 }
 
 /* OWNERSHIP (fix022, sd13 live trace 2026-11-14). A world object's "kind" (+0xE30) is its network ownership: 2 = mastered here, 3 = a copy driven by the owner slot (+0xE7C). The state manager's

@@ -155,6 +155,31 @@ static void t_die(void)
     printf("ok   die: ban off, lower state 0x32 once; a dead unit is never posed, raised or killed again\n");
 }
 
+static void t_grab_and_revive(void)
+{
+    d1p_hum h;
+    fresh();
+    s32(MGR + D1P_MGR_CUR, D1P_IDX_GRAB_DEAD);                          /* stuck in Ooze grab death 0x47 with dead bit already set */
+    s32(UNIT + D1P_FLAGS_OFF, 1u);
+    clr();
+    CHECK(d1p_die(&OPS, UNIT, &h) == D1P_DEAD && !strcmp(calls, "ban0 state32"));
+    CHECK(m32(MGR + D1P_MGR_CUR) == D1P_IDX_DEAD);
+
+    fresh();
+    CHECK(d1p_revive_play(&OPS, UNIT, &h) == D1P_OK && !strcmp(calls, "ban1 state0 play134@1") && h.reviving == 1);
+    clr();
+    CHECK(d1p_revive_stop(&OPS, UNIT, &h) == D1P_OK && !strcmp(calls, "ban0 state5") && h.reviving == 0);
+    clr();
+    CHECK(d1p_revive_stop(&OPS, UNIT, &h) == D1P_OK && ncalls == 0);
+
+    fresh();
+    d1p_revive_play(&OPS, UNIT, &h);
+    s32(MGR + D1P_MGR_CUR, D1P_IDX_FALL);                               /* reviver took a hit mid-revive: stop frees ban without forcing MoveState */
+    clr();
+    CHECK(d1p_revive_stop(&OPS, UNIT, &h) == D1P_OK && !strcmp(calls, "ban0") && m32(MGR + D1P_MGR_CUR) == D1P_IDX_FALL);
+    printf("ok   grab death 0x47 -> 0x32 unstick; reviver play (kneel 0x134) / stop (MoveState 0x05)\n");
+}
+
 static void t_guards(void)
 {
     d1p_hum h;
@@ -254,6 +279,7 @@ int main(void)
     t_fall_lie_up(1);
     t_putback();
     t_die();
+    t_grab_and_revive();
     t_guards();
     t_image();
     printf("test_downed_pose: %d checks, %d failed\n", checks, fails);

@@ -45,13 +45,24 @@ static void solo_scope_close(int on)
     if (on) capture_own_scope(-1);
 }
 
+static int hk2_hide_begin(void);   /* hunk2_game.inc (rel028d): Hunk is not "the partner" for the length of a story partner action */
+static void hk2_hide_end(int on);
+static void hk2_story_partner(int on);
+static void hk2_story_partner_after(int on);
+int hunk2_covers(void);
+
 static unsigned TC hook_enpart(void *self, void *a, void *b)
 {
     int own = capture_own_effective();
     int sc = solo_scope_open(SO_ENPART);
+    hk2_story_partner(a ? rd8((uint32_t)(uintptr_t)a + 4) != 0 : -1);
+    int hh = hk2_hide_begin();
     unsigned r = orig_enpart(self, a, b);
+    hk2_hide_end(hh);
     solo_scope_close(sc);
     int v = a ? (int)rd8((uint32_t)(uintptr_t)a + 4) : -1;
+    hk2_story_partner_after(v < 0 ? -1 : v != 0);   /* rel028d: Hunk in the same frame */
+
     int target = sc || own == 0 ? 1 : 0;   /* the slot the action acted on: the story's partner (scoped / the lead's PC), else the stock pick of the partner's PC */
     uint32_t u = 0, other = 0;
     wh_player_by_slot(&MEM, (unsigned)target, &u);
@@ -68,7 +79,9 @@ static unsigned TC hook_enpart(void *self, void *a, void *b)
     static unsigned TC name(void *self, void *a, void *b)          \
     {                                                               \
         int sc = solo_scope_open(k);                                \
+        int hh = hk2_hide_begin();                                  \
         unsigned r = orig(self, a, b);                              \
+        hk2_hide_end(hh);                                           \
         solo_scope_close(sc);                                       \
         return r;                                                   \
     }
@@ -109,6 +122,10 @@ static void solo_pass(void)
     int own = bound ? bound_own : -1;
     in.in_session = bound && bound_cs && cs_phase(bound_cs) == CP_PHASE_PLAYING && (own == 0 || own == 1);
     if (own == 0 || own == 1) in.own_unit = u[own], in.other_unit = u[1 - own], in.own_off = solo_u[own].off, in.other_off = solo_u[1 - own].off;
+    if ((own == 0 || own == 1) && hunk2_covers()) {   /* rel028d: the switched-off partner (slot 1) is replaced by Hunk in the solo part: nobody watches, nobody is "off" */
+        if (own == 1) in.own_off = 0;
+        else in.other_off = 0;
+    }
     uint32_t root = rd32(SOLO_CAMROOT);
     uint32_t m0 = root ? rd32(root + 0xCE0) : 0, m1 = root ? rd32(root + 0xCE4) : 0;
     if (!solo_cam_live(m0) || !solo_cam_live(m1) || rd32(m0) != watchcam_stock_vt_of(m1)) m0 = m1 = 0;   /* both live managers of the same class (rev1 live 14 m14c3: the

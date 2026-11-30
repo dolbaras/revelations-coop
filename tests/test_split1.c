@@ -44,6 +44,9 @@ void lt_add_frame_cb(lt_frame_cb cb) { if (!the_cb) the_cb = cb; }   /* rel026: 
 static struct { int en, pad; } crole[2] = {{1, 0}, {1, 1}};
 static int c_own_on, c_own_slot, c_ext, c_scope = -1, c_hooks = 1;
 static int n_scope_calls, n_scope_slot1;
+void downed1_protect(unsigned unit) { (void)unit; }   /* rel028c: the open item menu's owner takes no damage (downed1.c) */
+int hunk2_covers(void) { return 0; }   /* rel028d: Hunk for the story's solo part (hunk2_game.inc) */
+
 void capture_bind(int u, int p) { crole[u].en = 1, crole[u].pad = p; }
 void capture_set_own(int s)
 {
@@ -69,6 +72,8 @@ int r1_env(const char *n, char *out, int size)
 void capture_ext_request(int on) { c_ext = on; }
 static int c_interact;
 void capture_set_interact(int on, unsigned view) { (void)view; c_interact = on; }
+static unsigned c_wbox_p2;
+unsigned capture_wbox_p2(void) { return c_wbox_p2; }
 static unsigned c_view[2];
 void capture_set_view_index(int u, unsigned v)
 {
@@ -95,6 +100,7 @@ void testmode_pad_swap(int on) { pad_swapped = on; }
 int testmode_pad_kbpad_get(void) { return 0; }   /* rel027z: split.c asks whether the keyboard + mouse + one gamepad mode is on (menu_enter) */
 void capture_set_kbx(int on) { (void)on; }
 volatile long d3d_scanbars_on = 1;   /* rel027z: split.c's `split scanbars` switch lives in d3d.c */
+volatile long d3d_greyfix_on = 1;   /* rel028b: split.c's `split greyfix` switch lives in d3d.c */
 static int pad_merged;
 void testmode_pad_merge(int on) { pad_merged = on; }
 int testmode_pad_swapped(void) { return pad_swapped; }
@@ -109,6 +115,7 @@ unsigned d3d_hudfit_count(void) { return 0; }
 void flash2_frame(int active, unsigned p2_unit) { (void)active; (void)p2_unit; }
 void flash2_set(int on) { (void)on; }
 void flash2_status(char *out, int size) { snprintf(out, (size_t)size, "flash2 stub"); }
+void menu_strip_cut(int kind, unsigned ms) { (void)kind; (void)ms; }
 int testmode_pad_peek(int user, void *out)
 {
     memset(out, 0, 12);
@@ -549,6 +556,13 @@ int main(void)
     split_cmd("on v", out, sizeof out);
     passes(3);
     CHECK(R8(v2 + 0x10) == 1, "on again");
+    /* rel028: P2 Item Box (uWeaponBox) holds menu_enter(6): own_slot == 1 + pads swapped + whole view until closed */
+    c_wbox_p2 = 0x11223344u;
+    passes(1);
+    CHECK(mx.on && mx.kind == 6 && suspended == SPLIT_SUSP_GUI && c_own_on && c_own_slot == 1 && pad_swapped, "rel028: P2 Item Box sets whole view, own_slot=1, and swaps pads before state 2 / sItemBox runs");
+    c_wbox_p2 = 0;
+    passes(2);
+    CHECK(!mx.on && !suspended && !c_own_on && !pad_swapped, "rel028: P2 Item Box close leaves menu_enter(6) and restores split, P1 own_slot, and pads");
     split_emergency_off();
     CHECK(R8(v2 + 0x10) == 0 && R8(v0 + 0x13) == 0 && !want_on, "splitkill (any thread): viewport bytes back at once");
     passes(2);

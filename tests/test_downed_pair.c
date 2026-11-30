@@ -172,6 +172,13 @@ int main(void)
     }
     CHECKF(bad == 0, "%d bad replay steps", bad);
 
+    /* 14. P2 dies directly while P1 is UP (e.g. Ooze instant-kill grab): Game Over kills P1 too */
+    d1_init(&P, CP_SESS_DOWNED, T0);
+    d1_dead(&P, 1, T0);
+    step(T0);
+    CHECK(dl_state(&P.d[0], 1) == DL_DEAD && dl_state(&P.d[1], 1) == DL_DEAD);
+    CHECK(has(D1_A_DIE, 0));
+
     printf("test_downed_pair: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

@@ -44,6 +44,7 @@ enum l1_text {
     L1T_END_DONE,     /* "Campaign complete! The co-op session has ended; your game goes on alone." */
     L1T_END_BEHIND,   /* "The host has reached the end of the campaign. The co-op session has ended." (this PC did not reach the end) */
     L1T_SOLO_WATCH,   /* ep1-solo E3: "For now %s goes on without you: you are watching until you meet again." (%s = the watched character) */
+    L1T_SPLIT_SOLO,   /* rel028 (issue #3 Ep 1-3): "Solo story segment for %s: split screen resumes automatically when your partner rejoins." */
     L1T_NET_FRIEND,   /* rel010: the friend row of Join + Steam friends: "Friend hosting" */
     L1T_NET_NOFRIEND, /* rel010: its value while no Steam friend is in the game with a lobby */
     /* rev1 live 16 (the lead's decision: Continue keeps the roles of the co-op save; $1 = the game's Continue, $3 its New Game, the names the game's own) */
@@ -252,6 +253,7 @@ enum {
     L1G_GUEST_HOLD,                  /* guest at the title after START: name = the host; the stock menu is held until the host's story start arrives */
     L1G_HOST_GO,                     /* host at the title after START: what to choose now */
     L1G_SOLO_WATCH,                  /* ep1-solo E3: the story switched this PC's character off (1-3): name = the watched character */
+    L1G_SPLIT_SOLO,                  /* rel028 (issue #3 Ep 1-3): split screen temporarily paused for a solo story segment */
     L1G_READY_GATE,                  /* ready1: the title menu's Campaign was chosen while a network link runs and the session has not started: the story waits until both
                                       * players are ready (flags L1GF_*, name = the partner); says what is missing and where to mark ready */
     L1G_CONT_ROLES,                  /* rev1 live 16: the host's title Continue put the co-op save's roles back (both PCs): name = this PC's character now */

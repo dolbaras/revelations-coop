@@ -275,9 +275,11 @@ static void hunk_split_unlock(unsigned s, uint32_t u, uint32_t now)
                        (unsigned)e0, (unsigned)f0, (unsigned)rd32(u + 0xE1C), (unsigned)rd32(u + 0xF44), n);
 }
 
+static int hk2_active(void);   /* hunk2_game.inc (rel028d): Hunk made in the middle of a section */
 static void hunk_local_pass(uint32_t now)
 {
-    if (pcls_persist[HK_SLOT] != HK_CLASS_HUNK) return;
+    if (pcls_persist[HK_SLOT] != HK_CLASS_HUNK && !hk2_active()) return;
+
     uint32_t root = rd32(SOLO_CAMROOT), vp0 = root ? rd32(root + 0x34) : 0, m0 = root ? rd32(root + 0xCE0) : 0, m1 = root ? rd32(root + 0xCE4) : 0;
     if (!vp0 || (vp0 != m0 && vp0 != m1)) return;   /* a cutscene / loading: nothing now (as bag_pass) */
     for (unsigned s = 0; s < 2; s++) {

@@ -101,6 +101,9 @@ typedef struct {
     cp_pad_rec latest;      /* newest record seen (resumed when a hold ends) */
     uint8_t frame;          /* fix024: CP_PAD_FRAME_* of the newest packet (every push converts a world-frame record with the camera of that moment) */
     float last_wx, last_wz; /* fix024: the world move of the newest world-frame record pushed (0, 0 = none / not moving) */
+    int16_t rot_rx;         /* rel028c: the heading command (right stick X) of the closed loop toward the sender's facing yaw; written into every world-frame record (0 = none) */
+    int face_valid;         /* rel028c: the sender's STATE carried a facing yaw (an older sender sends none) */
+    float face_yaw;         /* its facing, degrees (the unit quaternion's yaw: 0 = +z, +90 = +x) */
     int have_latest;
     /* link / hold */
     uint32_t last_rx;       /* local time of the last accepted packet */
@@ -190,7 +193,23 @@ typedef struct {
     int weapon;             /* bag slot +0xD4, 0xF = none */
     int aiming;             /* byte +0x1151 */
     int valid;              /* the unit exists */
+    int face_valid;         /* rel028c: face_yaw / pitch are set */
+    float face_yaw;         /* facing yaw in degrees from the unit quaternion (+0x50: 2 * atan2(y, w)); 0 = +z */
+    float pitch;            /* the current weapon's barrel pitch in degrees (0 when unknown) */
 } p1_snapshot;
+
+/* rel028c (item A, network look / aim sync): the sender's real facing travels in the STATE fields the pad record used to leave empty (aim = yaw degrees, aimv = (sin, 0, cos),
+ * elev = barrel pitch * 100); an older sender leaves them 0 (aimv of length 0 = no facing). The receiver of a keyboard / mouse sender (world-frame records carry no turn) turns
+ * its puppet with the puppet's OWN right stick toward that yaw: p1_heading_cmd = the stick (the engine's dead zone is ~24 %, so a command is 0 or at least P1_HEAD_MIN;
+ * +rx turns the unit's yaw DOWN, measured live rel028c: +22000 for 1.2 s took -83 degrees). */
+#define P1_HEAD_MIN 15000   /* live rel028c: a command of ~10000 turned the puppet by under 1 degree per second (the response is far from linear above the dead zone), 22000 by ~70 */
+#define P1_HEAD_MAX 24000
+#define P1_HEAD_SLOPE 400.0f
+#define P1_HEAD_DEAD 3.0f   /* degrees of error that are left alone */
+float p1_wrap_deg(float d);
+int16_t p1_heading_cmd(float cur_deg, float target_deg, float *err_deg);
+void p1_rx_face(p1_rx *r, int valid, float yaw_deg);
+int p1_face_from_state(const cp_state *st, float *yaw_deg);   /* 1 = the STATE carries a facing */
 
 /* Fill the STATE of this PC's character: Rev1 reading of the fields (coop_proto.h). scene_flags = CP_SF_* of the PC (cutscene, pause, loading); rt = right trigger of the
  * local pad (FIRING); prev_pos (may be NULL) lets a jump of more than 500 units set CP_SF_TELEPORT. Returns 0 when there is nothing to send (no unit). */

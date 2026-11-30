@@ -118,6 +118,7 @@ void capture_slot_end(int token, unsigned old);
  * capture_interact_active() = the object table is being maintained (the pickup guard then lets both humans pick up) */
 void capture_set_interact(int on, unsigned view);   /* view = the viewport (index) the other human's prompts / icons are made for, 0 = the stock one */
 int capture_interact_active(void);
+unsigned capture_wbox_p2(void);   /* rel028: non-zero while the second human's uWeaponBox / Item Box session is open or closing */
 /* 1 = this unit is a captured human driven by its pad slot right now (taken over and its control type / kind still 1); 0 = not captured, passive, or the game took him back */
 int capture_unit_human(unsigned unit);
 

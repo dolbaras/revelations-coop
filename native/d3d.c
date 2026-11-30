@@ -438,6 +438,40 @@ static HRESULT WINAPI hf_SetViewport(IDirect3DDevice9 *d, const D3DVIEWPORT9 *v)
     }
     return ((HRESULT(WINAPI *)(IDirect3DDevice9 *, const D3DVIEWPORT9 *))hf_real_vp)(d, v);
 }
+/* rel028b (issue #3 items 4, lab 2026-11-30, d3dtrace of a P1-in-danger frame vs a normal one): the low-health GREY is one extra full-viewport colour pass the engine draws in EVERY viewport while
+ * the first (own) human is in danger: pixel shader constants c1..c4 = a desaturation matrix (diagonal a, off-diagonal (1-a)/2, a = 0.4863 at hp ~330 of 1000), set by SetPixelShaderConstantF(1, 4).
+ * The second human's half turned grey with him healthy. In a viewport whose human (the target of that viewport's camera manager) is NOT in danger (unit +0xF04 condition 0) the matrix is sent as the identity.
+ * Not changed: a viewport whose human IS in danger (the stock grey stays), and the second human's own danger (the engine draws no grey pass for him: not made here). `split greyfix 0|1` (default 1). */
+volatile LONG d3d_greyfix_on = 1;
+static void *hf_real_psc;
+static volatile LONG hf_grey_fixed;
+int split_view_danger(int viewport);
+static HRESULT WINAPI hf_SetPSC(IDirect3DDevice9 *d, UINT s, const float *p, UINT c)
+{
+    float f[16];
+    if (s == 1 && c == 4 && p && d3d_greyfix_on && hf_have && split_is_active()) {
+        float dg = p[0], of = p[1], sw = 0.0f, sh = 0.0f;
+        int grey = dg > 0.05f && dg < 0.999f && of > 0.0005f && fabsf(p[5] - dg) < 0.003f && fabsf(p[10] - dg) < 0.003f && fabsf(p[2] - of) < 0.003f && fabsf(p[4] - of) < 0.003f && fabsf(p[6] - of) < 0.003f &&
+                   fabsf(p[8] - of) < 0.003f && fabsf(p[9] - of) < 0.003f && fabsf(p[3]) < 0.001f && fabsf(p[7]) < 0.001f && fabsf(p[11]) < 0.001f && fabsf(dg + 2.0f * of - 1.0f) < 0.02f;
+        if (grey && hf_screen(&sw, &sh)) {
+            float vw = (float)hf_vp.Width, vh = (float)hf_vp.Height;
+            int vk = -1;
+            if (fabsf(vw - sw) < 2.0f && fabsf(vh - sh * 0.5f) < 2.0f)
+                vk = (float)hf_vp.Y * 2.0f >= sh ? 1 : 0;
+            else if (fabsf(vw - sw * 0.5f) < 2.0f && fabsf(vh - sh) < 2.0f)
+                vk = (float)hf_vp.X * 2.0f >= sw ? 1 : 0;
+            if (vk >= 0 && split_view_danger(vk) == 0) {
+                memcpy(f, p, sizeof f);
+                f[0] = f[5] = f[10] = 1.0f;
+                f[1] = f[2] = f[4] = f[6] = f[8] = f[9] = 0.0f;
+                if (InterlockedIncrement(&hf_grey_fixed) <= 3)
+                    r1_log("hudfit: low-health grey pass of viewport %d (%.0f,%.0f %.0fx%.0f) sent as the identity: its human is not in danger", vk, (double)hf_vp.X, (double)hf_vp.Y, (double)vw, (double)vh);
+                return ((HRESULT(WINAPI *)(IDirect3DDevice9 *, UINT, const float *, UINT))hf_real_psc)(d, s, f, c);
+            }
+        }
+    }
+    return ((HRESULT(WINAPI *)(IDirect3DDevice9 *, UINT, const float *, UINT))hf_real_psc)(d, s, p, c);
+}
 static HRESULT WINAPI hf_SetVSC(IDirect3DDevice9 *d, UINT s, const float *p, UINT c)
 {
     float f[4];
@@ -501,6 +535,10 @@ static void hf_install(IDirect3DDevice9 *dev)
         d3d_hudfit_on = 0;
     hf_real_vp = r1_patch_vtable(dev, 47, (void *)hf_SetViewport);
     hf_real_vsc = r1_patch_vtable(dev, 94, (void *)hf_SetVSC);
+    hf_real_psc = r1_patch_vtable(dev, 109, (void *)hf_SetPSC);   /* rel028b: SetPixelShaderConstantF (the low-health grey pass per viewport) */
+    r1_log("hudfit: SetPixelShaderConstantF %s (low-health grey per half)", hf_real_psc ? "hooked" : "NOT hooked");
+    if (!hf_real_psc)
+        d3d_greyfix_on = 0;
     r1_log("hudfit: SetViewport %s, SetVertexShaderConstantF %s, %s", hf_real_vp ? "hooked" : "NOT hooked", hf_real_vsc ? "hooked" : "NOT hooked",
            d3d_hudfit_on ? "on" : "off (REV1_HUDFIT=0)");
     if (!hf_real_vp || !hf_real_vsc)

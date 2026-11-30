@@ -275,6 +275,35 @@ int main(void)
         CHECK(!ia_stall_step(&s, 1, 1, 30000, IA_STALL_MS) && !ia_stall_step(&s, 1, 4, 33000, IA_STALL_MS) && !ia_stall_step(&s, 1, 5, 36000, IA_STALL_MS) && !ia_stall_step(&s, 1, 6, 39000, IA_STALL_MS));   /* a normal opening moves on */
     }
 
+    /* rel028 fixes: ground sub-weapons (0x8005xxxx), enemy grab stick QTE, 2p door exclusion, strict switch pickup */
+    CHECK(ia_list_cls_ok(0, 0x80061234u) && !ia_list_cls_ok(0, 0x80041234u));
+    CHECK(ia_list_cls_ok(1, 0x80041234u) && ia_list_cls_ok(1, 0x80051900u) && !ia_list_cls_ok(1, 0x80061234u));
+    CHECK(ia_central_ctx_ex(0, 0, 0, 1, 1));
+    CHECK(!ia_central_ctx_ex(0, 0x1000u, 0, 1, 1));
+    CHECK(!ia_central_ctx_ex(0, 0, 1, 1, 0));
+    CHECK(ia_is_door2p_vt(0x01038528u) && ia_is_door2p_vt(0x01038900u) && ia_is_door2p_vt(0x01050690u) && ia_is_door2p_vt(0x01038BC8u) && !ia_is_door2p_vt(0x010422B8u));
+    CHECK(ia_is_switch_vt(0x01041BE0u) && ia_is_switch_vt(0x01042080u) && ia_is_switch_vt(0x01053420u) && ia_is_switch_vt(0x010422B8u) && !ia_is_switch_vt(0x01038528u));
+    CHECK(!ia_pick_ex(60, 0, 70, 0, 1, 0, 1));   /* P1 closer at switch: P2 cannot keep via IA_HYST */
+    CHECK(!ia_pick_ex(-1, 0, 220, 0, 0, 0, 1));  /* beyond IA_SW_REACH (180) */
+    CHECK(ia_pick_ex(150, 0, 60, 0, 0, 0, 1));   /* P2 closer at switch within 180 */
+
+    CHECK(ia_list_cls_ok(2, 0x80051900u) && ia_list_cls_ok(2, 0x80050000u) && !ia_list_cls_ok(2, 0x80041234u) && !ia_list_cls_ok(2, 0x80061234u));   /* rel028b: the ground weapons list +0x94 */
+    /* rel028b: busy = a non-idle state id AND the other human really in an event */
+    CHECK(!ia_busy(0x4cb8cafcu, 0x5F9729E9u, 0));   /* an idle console whose idle state id is not the doors' closed id: NOT busy */
+    CHECK(ia_busy(0x4cb8cafcu, 0x5F9729E9u, 1));    /* the same, the other human is operating it: busy */
+    CHECK(!ia_busy(0x5F9729E9u, 0x5F9729E9u, 1) && !ia_busy(0u, 0x5F9729E9u, 1));
+    {   /* the lab case: P2 near first, then P1 at the console (16 u) with P2 behind (156 u): the console goes back to P1 */
+        ia_tab prev, now;
+        ia_obj o;
+        float own[3] = {-1014, -1250, 1960}, oth[3] = {-1014, -1250, 2100};
+        memset(&prev, 0, sizeof prev); memset(&now, 0, sizeof now); memset(&o, 0, sizeof o);
+        o.unit = 0x24397250u; o.mgr = 0x24398270u; o.x = -1014; o.y = -1250; o.z = 1944; o.busy = (uint8_t)ia_busy(0x4cb8cafcu, 0x5F9729E9u, 0);
+        prev.e[0].unit = o.unit; prev.e[0].mgr = o.mgr; prev.e[0].other = 1; prev.n = 1;
+        CHECK(ia_build(&now, &prev, &o, 1, own, 1, oth, 1) == 0);
+        o.busy = 1;   /* the old rule: busy at idle -> stays with P2 */
+        CHECK(ia_build(&now, &prev, &o, 1, own, 1, oth, 1) == 1);
+    }
+
     printf("test_interact1: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

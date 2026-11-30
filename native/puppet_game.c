@@ -44,7 +44,9 @@
 #define TC __attribute__((thiscall))
 
 #define CAMROOT_PTR 0x11E00B8u
-#define COCKPIT_PTR 0x11E0184u
+/* rel028c: this was 0x11E0184 = sUnit (the unit manager), NOT sIDCockpit: gui_running() read the unit manager's group table as if it were the cockpit managers (that is the "stuck source" of the
+ * 2026-11-06 notes) and never saw a pause / item menu / game over, so the partner's puppet of a menu's owner went on obeying his pad (menu cursor sticks). sIDCockpit = [0x1169120] (split.c, give1.c). */
+#define COCKPIT_PTR 0x1169120u
 #define FN_REFRESH 0x6BEF50u   /* FUN_006BEF50(unit, mode, 1): unit refresh after a move (probe.c `tp`) */
 
 static unsigned rd32(unsigned a)
@@ -94,6 +96,50 @@ static unsigned unit_by_slot(unsigned slot)
         if (unit && rd32(unit + 0xE2C) == slot && is_player_class(unit)) return unit;
     }
     return 0;
+}
+
+/* rel028c LAB: one line about a human unit for the network sync proof (`net pad snap`, `net pad trace`): heading, aim words, barrel of the current weapon, upper / lower state, motion layers */
+#define PT_LOWER_TABLE 0x1137498u
+static void trace_unit(char *o, size_t cap, unsigned u)
+{
+    char up[64] = "-", lo[48] = "-", wc[40] = "-";
+    unsigned st = rd32(u + 0xF80), mgr = rd32(u + 0xE80), idx = mgr ? rd32(mgr + 0x3C) : 0xFFFFu;
+    if (st) classes_object_name(st, up, sizeof up);
+    if (idx < 64) {
+        unsigned d = rd32(PT_LOWER_TABLE + idx * 4u), n = d ? rd32(d + 4) : 0;
+        char s[32] = "";
+        if (n && r1_safe_read((void *)(size_t)n, s, sizeof s - 1) && s[0]) s[sizeof s - 1] = 0, snprintf(lo, sizeof lo, "%u:%s", idx, s);
+        else snprintf(lo, sizeof lo, "%u", idx);
+    }
+    unsigned pack = rd32(u + 0xFE8), cur = pack ? rd32(pack + 0xD4) : 0xF, wp = pack && cur < 12 ? rd32(pack + 4 + 4 * cur) : 0;
+    float bx = 0, by = 0, bz = 0;
+    if (wp) {
+        classes_object_name(wp, wc, sizeof wc);
+        bx = rdf(wp + 0xC0), by = rdf(wp + 0xC4), bz = rdf(wp + 0xC8);
+    }
+    float q1 = rdf(u + 0x54), q3 = rdf(u + 0x5C);
+    snprintf(o, cap, "slot %u pos (%.0f,%.0f,%.0f) head %.1f qyaw %.1f aim %u run %u stick (%.2f,%.2f) rot (%.2f,%.2f) aimpt (%.2f,%.2f) F3C %08x F44 %08x F04 %u mode %u | upper %s lower %s | layers %04x/%.0f %04x/%.0f %04x/%.0f | wpn %s barrel (%.2f,%.2f,%.2f) yaw %.1f pitch %.1f",
+             rd32(u + 0xE2C), rdf(u + 0x40), rdf(u + 0x44), rdf(u + 0x48), (double)(rdf(u + 0x1180) * 57.29578f), (double)(2.0f * atan2f(q1, q3) * 57.29578f), rd8(u + 0x1151), rd8(u + 0x1150),
+             rdf(u + 0x1138), rdf(u + 0x113C), rdf(u + 0x1140), rdf(u + 0x1144), rdf(u + 0x1148), rdf(u + 0x114C), rd32(u + 0xF3C), rd32(u + 0xF44), rd32(u + 0xF04), rd32(u + 0xF08), up, lo,
+             rd32(u + 0x2D0 + 4) & 0xFFFFu, rdf(u + 0x2D0 + 0x4C), rd32(u + 0x2D0 + 0x140 + 4) & 0xFFFFu, rdf(u + 0x2D0 + 0x140 + 0x4C), rd32(u + 0x2D0 + 0x280 + 4) & 0xFFFFu, rdf(u + 0x2D0 + 0x280 + 0x4C),
+             wc, bx, by, bz, (double)(atan2f(bx, bz) * 57.29578f), (double)(asinf(by > 1 ? 1 : by < -1 ? -1 : by) * 57.29578f));
+}
+static uint32_t g_trace_until;
+static char g_trace_sig[2][160];
+static void trace_pass(unsigned own, unsigned pup, DWORD now)
+{
+    if ((int32_t)(g_trace_until - now) <= 0) return;
+    unsigned us[2] = {own, pup};
+    for (int k = 0; k < 2; k++) {
+        if (!us[k]) continue;
+        char sig[160], line[900];
+        unsigned st = rd32(us[k] + 0xF80), mgr = rd32(us[k] + 0xE80);
+        snprintf(sig, sizeof sig, "%08x %u %04x %04x %04x %u", st ? rd32(st) : 0, mgr ? rd32(mgr + 0x3C) : 0, rd32(us[k] + 0x2D4) & 0xFFFFu, rd32(us[k] + 0x2D0 + 0x144) & 0xFFFFu, rd32(us[k] + 0x2D0 + 0x284) & 0xFFFFu, rd8(us[k] + 0x1151));
+        if (!strcmp(sig, g_trace_sig[k])) continue;
+        snprintf(g_trace_sig[k], sizeof g_trace_sig[k], "%s", sig);
+        trace_unit(line, sizeof line, us[k]);
+        r1_log("ptrace %s %s", k ? "PUP" : "OWN", line);
+    }
 }
 
 /* ---- state of the module ---- */
@@ -175,12 +221,32 @@ static uint32_t g_cam_found, g_cam_slot, g_cam_missing, g_frame_learn;
 /* f24kbm2 (2026-11-20): with manager 0 / 1 / automatic the puppet walked 132-180 deg off the guest's way; the five legs fit ONE fixed world frame (mean error
  * 13 deg) that is neither manager's yaw. So the frame is learned from the puppet's own walk (p1_frame_update, every pass it walked along a command);
  * the first camera found only seeds it. g_frame_mode 1 = learned (default), 0 = the camera as found (LAB `net pad set frame 0`). */
-static int g_frame_mode = 1, g_frame_have;
+/* rel028c: the real frame of a human's stick is HIS OWN HEADING (live: guest heading 126 deg, stick forward moved him along (sin, cos) of 126 deg; the copy of a pad sender walked the same
+ * way after the same turn). The learned fixed frame of fix024 only held while nothing turned the puppet (the lab mouse never turned the guest), so frame mode 2 (default) = the puppet's
+ * own heading, the learned frame (1) and the camera as found (0) stay for A / B. */
+static int g_frame_mode = 2, g_frame_have;
 static float g_frame_est;
+static int g_face_loop = 1;   /* LAB `net pad set faceloop 0|1`: the heading loop toward the sender's facing yaw (world-frame / keyboard-mouse senders) */
+static uint32_t g_face_turns, g_face_passes;
+static float g_face_err;
+static int unit_qyaw(unsigned unit, float *deg)   /* the unit quaternion's yaw in degrees (+0x50: x y z w; 2 * atan2(y, w)); 0 = the quaternion is not a plain yaw */
+{
+    if (!unit) return 0;
+    float q1 = rdf(unit + 0x54), q3 = rdf(unit + 0x5C), n = q1 * q1 + q3 * q3;
+    if (!(n > 0.64f && n < 1.36f)) return 0;
+    *deg = 2.0f * atan2f(q1, q3) * 57.29578f;
+    if (*deg > 180.0f) *deg -= 360.0f;
+    if (*deg < -180.0f) *deg += 360.0f;
+    return 1;
+}
 static int cam_lookup(float *yaw);
 static int sink_cam_yaw(void *u, float *yaw)
 {
     (void)u;
+    if (g_frame_mode == 2) {
+        float d;
+        if (unit_qyaw(g_pup_for_cam, &d)) { *yaw = d * 0.01745329252f; return 1; }
+    }
     if (g_frame_mode && g_frame_have) { *yaw = g_frame_est; return 1; }
     if (!cam_lookup(yaw)) return 0;
     if (g_frame_mode) g_frame_est = *yaw, g_frame_have = 1;
@@ -209,7 +275,7 @@ static int cam_lookup(float *yaw)
 /* the sender: a keyboard / mouse player (the engine's keyboard mode, sGamePad +0x874) sends what his human DOES: the world move (the position change of the pass,
  * full length while it moves), aim (+0x1151), the shot pulse (+0x1590 bit 0, held 150 ms so that one numbered record carries it), run (+0x1150 -> left stick click). */
 static uint32_t g_cp_reload, g_cp_knife, g_cp_wchg, g_cp_sub;   /* the copy's own state starts (receiver side) */
-static uint32_t g_kb_records, g_kb_shots, g_kb_reload, g_kb_knife, g_kb_wchg, g_kb_sub, g_kb_face;
+static uint32_t g_kb_records, g_kb_shots, g_kb_reload, g_kb_knife, g_kb_wchg, g_kb_sub, g_kb_face, g_kb_gen;
 static int g_kb_actions = 1, g_kb_facing = 0;   /* LAB `net pad set kbact|kbface 0|1`: the action pulses / the aim facing vector (mouse look; OFF by default: unproven, and R1 failed twice with it on) of a keyboard / mouse sender */
 /* fix024 (owner: the partner's copy must PLAY the keyboard / mouse player's motions): the sender's upper-body state tells what he does. The classes are the stock Upper:: states
  * (vtables, vtables-rev1.txt); the copy's own state machine runs from the record's buttons exactly as for a gamepad sender, so a PULSE of the matching button starts the same state
@@ -237,6 +303,15 @@ static int kbm_record(unsigned own, uint32_t now, cp_pad_rec *out)
     memcpy(prev, cur, sizeof cur), prev_unit = own;
     int aim = rd8(own + 0x1151) != 0;
     if (aim) out->lt = 255;
+    {   /* rel028c (A2): a keyboard / mouse player scanning with the Genesis is in GenesisAimState; the copy of a pad sender gets there with LB (scheme 0) and showed plain AimState here */
+        unsigned gst = rd32(own + 0xF80);
+        char gcn[64];
+        if (gst && classes_object_name(gst, gcn, sizeof gcn) && strstr(gcn, "GenesisAimState")) {
+            out->buttons |= XINPUT_GAMEPAD_LEFT_SHOULDER;
+            out->lt = 255;
+            g_kb_gen++;
+        }
+    }
     if (aim && !moving && g_kb_facing) {   /* mouse look: the human turns on the spot while aiming; the aim state turns the copy toward its stick (half deflection) */
         float yaw = rdf(own + 0x1180);
         out->lx = (int16_t)lrintf(sinf(yaw) * 20000.0f), out->ly = (int16_t)lrintf(cosf(yaw) * 20000.0f);
@@ -299,6 +374,14 @@ static unsigned g_gui_stuck;   /* bit i: source i has its running bits set and h
  * manager); at rest they are clear (pause 0x60B2 -> 0x6CB2 when it opens). Live (N100, new game, ~60 s after the start) the manager 2 reads 000f4c02 during completely free play, so the bare
  * bit test is a false positive there. A source therefore counts as running only after it was SEEN with the bits clear (armed) and then set: a real pause / game over / item menu is always a
  * rising edge after a clear state. A pointer change (new level, units recreated) disarms it again. 1 = pause / game over, 2 = item / map menu, 0 = none. */
+/* rel028c (item B): sIDCockpit ([0x1169120]) keeps its state at +0x24: 2 = play, and the states 3..8 are the menus that PAUSE the world (FUN_0084A130 / FUN_0084A380 resume the world when
+ * one of them is left: `state - 3 < 6`). Live (n28c3, guest on the main PC, network): the item menu (BACK) = 8, play = 2. The old manager-flag test below never saw that menu on that PC
+ * (live: `gui_running()=0` with the menu open), so the partner's puppet of the menu's owner went on obeying his pad records (menu cursor sticks). This state is exact for every menu. */
+int puppet_cockpit_menu(void)
+{
+    unsigned c = rd32(0x1169120u), s = c ? rd32(c + 0x24) : 0;
+    return s >= 3 && s <= 8;
+}
 static int gui_running(void)
 {
     static unsigned last_ptr[3];
@@ -309,6 +392,10 @@ static int gui_running(void)
     }
     int res = 0;
     g_gui_src = 0, g_gui_flags = 0, g_gui_stuck = 0;
+    if (puppet_cockpit_menu()) {
+        g_gui_src = 101, g_gui_flags = rd32(rd32(0x1169120u) + 0x24);
+        res = 1;
+    }
     for (int i = 0; i < 3; i++) {
         if (objs[i] != last_ptr[i]) last_ptr[i] = objs[i], armed[i] = 0;
         if (!objs[i]) continue;
@@ -369,6 +456,15 @@ static int snapshot(unsigned unit, p1_snapshot *s)
     unsigned pack = rd32(unit + 0xFE8);
     s->weapon = pack ? (int)rd8(pack + 0xD4) : 0xF;
     s->aiming = (int)rd8(unit + 0x1151);
+    {   /* rel028c: the real facing and the barrel pitch for the partner's heading loop */
+        float d;
+        if (unit_qyaw(unit, &d)) {
+            s->face_valid = 1, s->face_yaw = d;
+            unsigned wp = pack && rd32(pack + 0xD4) < 12 ? rd32(pack + 4 + 4 * rd32(pack + 0xD4)) : 0;
+            float by = wp ? rdf(wp + 0xC4) : 0.0f;
+            s->pitch = s->aiming && by > -1.0f && by < 1.0f ? asinf(by) * 57.29578f : 0.0f;
+        }
+    }
     return 1;
 }
 
@@ -490,6 +586,7 @@ void puppet_frame(void)
             r1_log("puppet: the own human (unit %08x) is %s", own, gr.held ? "HELD by an enemy (+0xE34 set): the partner holds his puppet of him" : gr.caps != (unsigned)cap0 ? "still marked held after the cap: the held flag is dropped" : "free again");
     }
     g_scene_flags = flags, g_scene_tick = now;
+    trace_pass(own, pup, now);
 
     /* ---- the puppet unit's position every pass: a move that is not ours (script / engine put-back) is counted and remembered; `net pad watch` logs the pass lines ---- */
     {
@@ -527,7 +624,7 @@ void puppet_frame(void)
                 r1_log("puppet-watch: pass %u t+%lu pos (%.2f, %.2f, %.2f) d(%.2f, %.2f)%s mode %x flags %08x F3C %08x%s F44 %08x stick(%.2f, %.2f) aim %u ctl %u", g_frames, (unsigned long)(now - g_watch_start), cur[0], cur[1], cur[2],
                        dx, dz, g_tp_this_pass ? " OUR-TP" : "", rd32(pup + 0xF08), rd32(pup + 0xE1C), rd32(pup + 0xF3C), (rd32(pup + 0xF3C) & 0x100000u) ? " INPUT-BAN" : "", rd32(pup + 0xF44), rdf(pup + 0x1138), rdf(pup + 0x113C), rd8(pup + 0x1151), rd32(rd32(rd32(pup + 0xE80) + 0x38) + 0x34));
         }
-        if (pup && g_pos_have && !g_tp_this_pass && g_frame_mode && g_frame_have && g_rx.frame == CP_PAD_FRAME_WORLD) {   /* fix024: learn the stick frame */
+        if (pup && g_pos_have && !g_tp_this_pass && g_frame_mode == 1 && g_frame_have && g_rx.frame == CP_PAD_FRAME_WORLD) {   /* fix024: learn the stick frame */
             float e0 = g_frame_est;
             g_frame_est = p1_frame_update(g_frame_est, g_rx.last_wx, g_rx.last_wz, cur[0] - g_pos_prev[0], cur[2] - g_pos_prev[2], 0.08f, 1.0f);
             if (g_frame_est != e0) g_frame_learn++;
@@ -581,8 +678,14 @@ void puppet_frame(void)
         }
         cp_state rs;
         int r = rp >= 0 ? cs_remote_sample(cs, rp, cs_now(cs), &rs) : CS_SAMPLE_NONE;
-        if (r == CS_SAMPLE_INTERP || r == CS_SAMPLE_EXTRAP) p1_rx_state(&g_rx, now, 1, rs.pos, rs.yaw, rs.flags, rs.t_ms, rs.epoch);
-        else p1_rx_state(&g_rx, now, 0, NULL, 0, 0, 0, epoch);
+        float fy = 0;
+        if (r == CS_SAMPLE_INTERP || r == CS_SAMPLE_EXTRAP) {
+            p1_rx_state(&g_rx, now, 1, rs.pos, rs.yaw, rs.flags, rs.t_ms, rs.epoch);
+            p1_rx_face(&g_rx, p1_face_from_state(&rs, &fy), fy);
+        } else {
+            p1_rx_state(&g_rx, now, 0, NULL, 0, 0, 0, epoch);
+            p1_rx_face(&g_rx, 0, 0);
+        }
     } else if (g_solo) {
         /* the state target of a solo run is whatever `net pad state` set (p1_rx_state keeps it); its age is refreshed so that it does not go stale */
         if (g_rx.tgt.valid) p1_rx_state(&g_rx, now, 1, g_rx.tgt.pos, g_rx.tgt.yaw, g_inject_state_flags, g_rx.tgt.t_ms, epoch);
@@ -596,6 +699,14 @@ void puppet_frame(void)
     p1_rx_tick(&g_rx, now, epoch, s1_puppet_hold((uint16_t)(flags & (CP_SF_LOADING | CP_SF_PAUSED | CP_SF_CUTSCENE)), pup_off, CP_SF_CUTSCENE));
     p1_unit_ops ops = {(void *)(size_t)(1 - role), unit_get, unit_tp};
     if (pup) p1_correct(&g_rx, now, &g_cc, &ops, &g_last_corr);
+    {   /* rel028c: the heading loop of a world-frame (keyboard / mouse) sender: the puppet's own right stick toward the sender's facing yaw */
+        float cur = 0, e = 0;
+        int16_t cmd = 0;
+        if (g_face_loop && g_rx.frame == CP_PAD_FRAME_WORLD && g_rx.face_valid && g_rx.mode == P1_MODE_RUN && g_rx.link == P1_LINK_LIVE && pup && !pup_off && unit_qyaw(pup, &cur))
+            cmd = p1_heading_cmd(cur, g_rx.face_yaw, &e), g_face_err = e, g_face_passes++;
+        if (cmd) g_face_turns++;
+        g_rx.rot_rx = cmd;
+    }
     if (now - g_last_log > 10000 && g_rx.st.packets) {
         g_last_log = now;
         char b[600];
@@ -666,7 +777,12 @@ void puppet_cmd(const char *arg, char *out, int size)
         {   /* fix024: the keyboard / mouse sender and the puppet camera of world-frame records */
             size_t n = strlen(c);
             snprintf(c + n, sizeof c - n, " | kbm: records %u shots %u reload %u knife %u wchg %u sub %u face %u (act %d face %d), the copy started reload %u knife %u wchg %u sub %u, puppet camera found %u by slot %u missing %u (camsrc %d), frame %s %.0f deg (learn steps %u)", g_kb_records, g_kb_shots, g_kb_reload, g_kb_knife, g_kb_wchg, g_kb_sub, g_kb_face, g_kb_actions, g_kb_facing, g_cp_reload, g_cp_knife, g_cp_wchg, g_cp_sub, g_cam_found, g_cam_slot, g_cam_missing, g_cam_force,
-                     g_frame_mode ? "learned" : "camera", g_frame_have ? (double)(g_frame_est * 57.29578f) : 0.0, g_frame_learn);
+                     g_frame_mode == 2 ? "heading" : g_frame_mode ? "learned" : "camera", g_frame_have ? (double)(g_frame_est * 57.29578f) : 0.0, g_frame_learn);
+            n = strlen(c);
+            snprintf(c + n, sizeof c - n, " | facing loop %s: partner's facing %s %.1f deg, passes %u turning %u, last error %.1f deg, command %d", g_face_loop ? "on" : "off", g_rx.face_valid ? "valid" : "none", (double)g_rx.face_yaw,
+                     g_face_passes, g_face_turns, (double)g_face_err, (int)g_rx.rot_rx);
+            n = strlen(c);
+            snprintf(c + n, sizeof c - n, " | kbm Genesis passes sent as LB: %u", g_kb_gen);
         }
         char gd[300], pd[320] = "";
         {
@@ -818,6 +934,17 @@ void puppet_cmd(const char *arg, char *out, int size)
         capture_set_source((int)g_sink_pad, CAP_NATIVE);
         g_rearm_until = GetTickCount() + 2500, g_rearm_on = 1;
         snprintf(out, (size_t)size, "pad slot %u is native (disconnected) for 2.5 s, then remote again; the game releases Pad[%u] and assigns it anew within ~1-2 s (net pad status: game pads)", g_sink_pad, g_sink_pad);
+    } else if (!strcmp(sub, "snap")) {   /* rel028c LAB: the own human and the puppet in one line each */
+        unsigned ro = g_bound_role < 0 ? 0 : (unsigned)g_bound_role, own = unit_by_slot(ro), pup = unit_by_slot(1 - ro);
+        char a[900] = "-", b[900] = "-";
+        if (own) trace_unit(a, sizeof a, own);
+        if (pup) trace_unit(b, sizeof b, pup);
+        snprintf(out, (size_t)size, "SNAP OWN %s || PUP %s", a, b);
+    } else if (!strcmp(sub, "trace")) {   /* rel028c LAB: net pad trace <ms>: log every change of upper / lower state / motion ids of both humans */
+        int ms = atoi(rest);
+        g_trace_until = GetTickCount() + (uint32_t)(ms > 0 ? ms : 0);
+        g_trace_sig[0][0] = g_trace_sig[1][0] = 0;
+        snprintf(out, (size_t)size, "ptrace for %d ms", ms);
     } else if (!strcmp(sub, "stall")) {
         int ms = atoi(rest);
         g_stall_until = GetTickCount() + (uint32_t)(ms > 0 ? ms : 0);
@@ -840,7 +967,8 @@ void puppet_cmd(const char *arg, char *out, int size)
         else if (!strcmp(k, "kbact")) g_kb_actions = v != 0;   /* fix024 LAB: the reload / knife / weapon pulses of a keyboard / mouse sender */
         else if (!strcmp(k, "kbface")) g_kb_facing = v != 0;   /* fix024 LAB: the aim facing vector of a keyboard / mouse sender */
         else if (!strcmp(k, "camsrc")) g_cam_force = v < -1 ? -1 : v > 1 ? 1 : v, g_frame_have = 0;   /* fix024 LAB: the puppet's stick camera = manager v (0 / 1), -1 = automatic */
-        else if (!strcmp(k, "frame")) g_frame_mode = v != 0, g_frame_have = 0;   /* fix024 LAB: 1 = the learned frame (default), 0 = the camera as found */
+        else if (!strcmp(k, "frame")) g_frame_mode = v < 0 ? 0 : v > 2 ? 2 : v, g_frame_have = 0;   /* fix024 LAB: 2 = the puppet's own heading (rel028c default), 1 = the learned frame, 0 = the camera as found */
+        else if (!strcmp(k, "faceloop")) g_face_loop = v != 0;   /* rel028c LAB: the heading loop toward the sender's facing (default on) */
         else if (!strcmp(k, "kbskip")) {
             g_kbskip = v < 0 ? -1 : v != 0;
             if (g_roles_bound) kbskip_bind();   /* effective at once */

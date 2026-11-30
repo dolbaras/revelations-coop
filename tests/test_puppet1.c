@@ -680,9 +680,76 @@ static void test_state_fill(void)
     CHECK(cp_encode(&m, b, sizeof b) == 60);
 }
 
+/* rel028c: the facing yaw in the STATE, the heading command and its closed loop, the command in a world-frame record */
+static int cam0(void *u, float *yaw) { (void)u; *yaw = 0.0f; return 1; }
+static void test_heading(void)
+{
+    float e = 0;
+    CHECK(p1_heading_cmd(10.0f, 11.0f, &e) == 0 && fabsf(e - 1.0f) < 0.01f);               /* inside the dead band */
+    CHECK(p1_heading_cmd(10.0f, 40.0f, &e) < -P1_HEAD_MIN && fabsf(e - 30.0f) < 0.01f);     /* target above: a negative stick (+rx lowers the yaw, measured live) */
+    CHECK(p1_heading_cmd(40.0f, 10.0f, &e) > P1_HEAD_MIN && fabsf(e + 30.0f) < 0.01f);
+    CHECK(p1_heading_cmd(170.0f, -170.0f, &e) < 0 && fabsf(e - 20.0f) < 0.01f);            /* across +-180: 20 degrees up, not 340 down */
+    CHECK(p1_heading_cmd(-170.0f, 170.0f, &e) > 0 && fabsf(e + 20.0f) < 0.01f);
+    CHECK(p1_heading_cmd(0.0f, 180.0f, &e) >= -P1_HEAD_MAX && p1_heading_cmd(0.0f, 180.0f, &e) <= -P1_HEAD_MIN);
+    CHECK(abs(p1_heading_cmd(0.0f, 4.0f, &e)) == P1_HEAD_MIN + (int)P1_HEAD_SLOPE);         /* just outside the dead band: the minimum plus the slope */
+    /* the loop on a model of the unit: 0.0033 degrees per second per stick unit (22000 -> -73 deg/s), a command every 50 ms, a 100 ms latency of the reading */
+    for (int start = -170; start <= 170; start += 85) {
+        float yaw = (float)start, tgt = 33.0f, seen[3] = {(float)start, (float)start, (float)start};
+        int maxflip = 0, last = 0;
+        for (int t = 0; t < 160; t++) {   /* 8 s */
+            int16_t cmd = p1_heading_cmd(seen[2], tgt, &e);
+            {   /* the model: nothing below the engine's dead zone (7849), then a bending curve: 22000 -> 70 deg/s (live), ~10000 -> about 1 deg/s */
+                float c = fabsf((float)cmd), k = c <= 7849.0f ? 0.0f : powf((c - 7849.0f) / (22000.0f - 7849.0f), 1.5f) * 70.0f * 0.05f;
+                yaw = p1_wrap_deg(yaw - (cmd > 0 ? k : -k));
+            }
+            seen[2] = seen[1], seen[1] = seen[0], seen[0] = yaw;
+            if (cmd && last && ((cmd > 0) != (last > 0))) maxflip++;
+            if (cmd) last = cmd;
+        }
+        CHECK(fabsf(p1_wrap_deg(yaw - tgt)) < 4.0f);
+        CHECK(maxflip <= 3);
+    }
+    /* the STATE carries the facing and an old sender's zeros mean "none" */
+    p1_snapshot s;
+    memset(&s, 0, sizeof s);
+    s.valid = 1, s.face_valid = 1, s.face_yaw = -127.5f, s.pitch = 12.25f;
+    cp_msg m;
+    memset(&m, 0, sizeof m);
+    m.type = CP_STATE;
+    CHECK(p1_state_fill(&m.u.state, &s, 0, 0, NULL));
+    uint8_t b[CP_MAX_PACKET];
+    cp_msg d;
+    CHECK(cp_encode(&m, b, sizeof b) == 60 && cp_decode(b, 60, &d));
+    float fy = 0;
+    CHECK(p1_face_from_state(&d.u.state, &fy) && fabsf(fy + 127.5f) < 0.05f && d.u.state.elev == 1225);
+    s.face_valid = 0;
+    CHECK(p1_state_fill(&m.u.state, &s, 0, 0, NULL) && !p1_face_from_state(&m.u.state, &fy));
+    /* a world-frame record carries the heading command in rx; a pad-frame record is left alone */
+    for (int fr = 0; fr < 2; fr++) {
+        static Sink sk;
+        memset(&sk, 0, sizeof sk);
+        p1_rx r;
+        p1_rx_init(&r, NULL, (p1_sink){sink_push, &sk, cam0});
+        r.rot_rx = -12345;
+        cp_pad pk;
+        memset(&pk, 0, sizeof pk);
+        pk.pid = 1, pk.epoch = 1, pk.seq = 1, pk.t_ms = 100, pk.count = 1, pk.frame = (uint8_t)fr, pk.rec[0].lx = 0, pk.rec[0].ly = 20000, pk.rec[0].rx = 777;
+        p1_rx_packet(&r, 100, &pk, 1);
+        p1_rx_tick(&r, 100, 1, 0);
+        CHECK(sk.n >= 1);
+        CHECK(sk.n >= 1 && (fr == CP_PAD_FRAME_WORLD ? sk.rec[sk.n - 1].rx == -12345 : sk.rec[sk.n - 1].rx == 777));
+    }
+    p1_rx rr;
+    p1_rx_init(&rr, NULL, (p1_sink){0, 0, 0});
+    rr.rot_rx = 99;
+    p1_rx_face(&rr, 0, 0);
+    CHECK(!rr.face_valid && rr.rot_rx == 0);
+}
+
 int main(void)
 {
     test_sender();
+    test_heading();
     test_world_frame();
     run_profile("clean", 0, 0, 0, 20, 0, 0.999);
     run_profile("lan", 0, 0, 0, 5, 8, 0.999);

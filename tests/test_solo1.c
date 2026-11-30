@@ -336,8 +336,15 @@ static void wiring(void)
     char *dn = slurp("../native/downed1.c");
     CHECK(dn && strstr(dn, "present = s1_partner_present(present, off);"));
     char *sp = slurp("../native/split.c");
-    CHECK(sp && strstr(sp, "int solo = !other_unit || other_s1.off;"));
+    CHECK(sp && strstr(sp, "int solo = !other_unit || (other_s1.off && !hunk2_covers());"));   /* rel028d: a switched-off partner with Hunk coming is no solo view */
+    char *h2 = slurp("../native/hunk2_game.inc");   /* rel028d: Hunk made in the middle of a section for the story's solo parts */
+    CHECK(h2 && strstr(h2, "static void hk2_pass(uint32_t now)") && strstr(h2, "int hunk2_covers(void)") && strstr(h2, "static int hk2_hide_begin(void)"));
+    CHECK(w && strstr(w, "#include \"hunk2_game.inc\"") && strstr(w, "hk2_pass(GetTickCount());"));
+    CHECK(g && strstr(g, "hk2_story_partner_after(v < 0 ? -1 : v != 0);") && strstr(g, "int hh = hk2_hide_begin();") && strstr(g, "hk2_hide_end(hh);"));
+    CHECK(g && strstr(g, "if ((own == 0 || own == 1) && hunk2_covers())"));
+
     char *mn = slurp("../native/menu.c");
+
     CHECK(mn && strstr(mn, "strip_show(L1G_SOLO_WATCH, who, 12000);"));
 }
 

@@ -29,6 +29,7 @@
 #include "mapptn1.h"
 #include "aimray1.h"
 #include "fallres1.h"
+#include "downed1.h"
 #include "leash1.h"
 #include "descent1.h"
 #include "downed1.h"
@@ -624,7 +625,7 @@ static void menu_enter(int kind)
     retarget_managers();
     mx.on = 1, mx.kind = kind, mx.t_enter = GetTickCount(), mx.seen_gui = 0, mx.quiet = 0;
     n_mx++;
-    r1_log("split: second human opens his %s: pads exchanged, own slot %d, roles flipped", kind == 1 ? "item menu (BACK)" : kind == 2 ? "pause menu (START)" : kind == 5 ? "story examine (his half)" : kind == 4 ? "document (his half)" : "Genesis scanner (his half)",
+    r1_log("split: second human opens his %s: pads exchanged, own slot %d, roles flipped", kind == 1 ? "item menu (BACK)" : kind == 2 ? "pause menu (START)" : kind == 6 ? "item box (his half)" : kind == 5 ? "story examine (his half)" : kind == 4 ? "document (his half)" : "Genesis scanner (his half)",
            other_unit);
     if (kind == 3 && xg_hook)
         xg_hook(SPLIT_XG_BEGIN);
@@ -654,8 +655,8 @@ static void menu_leave(const char *why)
  * Switch: console `split halfmenu 0|1`, env REV1_SPLIT_HALFMENU=0 = the old whole view. */
 static volatile int half_menus = 1;
 static int half_menu_exchange(void) { return half_menus && mx.on && (mx.kind == 3 || mx.kind == 4 || mx.kind == 5); }   /* the Genesis / a document / the story examine of the second human: the layout bytes are swapped (his camera is the own manager 0 meanwhile) */
-static int half_menu_open(void) { return half_menus && mx.on && mx.kind != 2; }      /* BACK / Genesis: the split stays up (the pause menu is whole view) */
-#define IM_MAX 12
+static int half_menu_open(void) { return half_menus && mx.on && mx.kind != 2 && mx.kind != 6; }      /* BACK / Genesis: the split stays up (pause menu and Item Box use whole view) */
+#define IM_MAX 32
 static struct { unsigned unit, old; int group; } im_e[IM_MAX];
 static int im_n;
 static unsigned n_item_masks;
@@ -665,6 +666,61 @@ static int im_wanted(const char *cn)
 {
     return !strncmp(cn, "uGUI_PauseBlur", 14) || !strncmp(cn, "uSubMenu", 8) || !strncmp(cn, "uGUI_SubMenu", 12) || !strncmp(cn, "uWorldMapModel", 14);
 }
+/* rel028c (item B, owner 2026-11-30): "when one player opens the inventory the other one cannot move and freezes". LIVE (n28 r28m1, split top/bottom, 9-2): the stock game PAUSES THE WORLD for the
+ * item menu (BACK): sIDCockpit ([0x1169120]) goes from state 2 to 8 and FUN_00849B30 (only when Net_IsOnline() == 0, i.e. also in this mod's network mode and in a split screen) stops everything:
+ *   (1) bit 1 (value 2) of the flag word of every unit group of sUnit ([0x11E0184] + 0x28 + 0x18 * i; not 3, 0x16..0x1B, 0x1D, 0x1E) = the group does not update,
+ *   (2) +0x60 of the unit system object cGameSystem[[0x1169110] + 0x34][[0x113AF8C]] (a pause flag) and the byte +0x44 of [0x116A7E4],
+ *   (3) sGamePad +0x882 (the pads' "enabled" byte) = 0: PadData stays zero for BOTH pads.
+ * With the item menu open (state 8) this keeps the world alive for the OTHER human: the four writes above are undone every pass, and the menu's owner (the own-slot human: the menu reads
+ * his pad, which stays his) gets the stock "input prohibited" bit (+0xF3C bit 20: updatePad writes a neutral pad) so that browsing the menu does not walk him. The START pause menu (state 5), the
+ * game over, the item box and every other state keep the stock pause for both. Switch: console `split menuworld 0|1` (default 1). Split screen only (a solo game keeps the stock pause). */
+static volatile int menu_world = 1;
+static int mw_on;
+static unsigned mw_unit, mw_n, mw_log;
+#define MW_BAN 0x100000u
+static void menu_world_frame(int want)
+{
+    if (!menu_world)
+        want = 0;
+    unsigned own_unit = unit_by_slot((unsigned)capture_own_effective());
+    if (want && own_unit) {
+        unsigned su = rd32(0x11E0184u), gm = rd32(0x1169110u), idx = rd32(0x113AF8Cu), arr = gm ? rd32(gm + 0x34) : 0, sys = arr && idx < 64 ? rd32(arr + 4 * idx) : 0, pb = rd32(0x116A7E4u),
+                 pad = rd32(R1_GAMEPAD_PTR);
+        if (!su)
+            return;
+        if (!mw_on) {
+            mw_on = 1, mw_n++;
+            r1_log("split: item menu open: the world keeps running for the other human (menu world #%u), the menu's owner (unit %08x) gets the input ban", mw_n, own_unit);
+        }
+        for (unsigned i = 0; i < 32; i++) {
+            if (i == 3 || (i >= 0x16 && i <= 0x1B) || i == 0x1D || i == 0x1E)
+                continue;
+            unsigned a = su + 0x28 + 0x18 * i, v = rd32(a);
+            if (v & 2u)
+                wr32(a, v & ~2u);
+        }
+        if (sys && rd8(sys + 0x60))
+            wr8(sys + 0x60, 0);
+        if (pb && rd8(pb + 0x44))
+            wr8(pb + 0x44, 0);
+        if (pad && !rd8(pad + 0x882))
+            wr8(pad + 0x882, 1);
+        if (mw_unit && mw_unit != own_unit && rd32(mw_unit + 0xF3C) & MW_BAN)   /* the owner changed inside one menu (an exchange): lift the old ban */
+            wr32(mw_unit + 0xF3C, rd32(mw_unit + 0xF3C) & ~MW_BAN);
+        mw_unit = own_unit;
+        if (!(rd32(own_unit + 0xF3C) & MW_BAN))
+            wr32(own_unit + 0xF3C, rd32(own_unit + 0xF3C) | MW_BAN);
+        downed1_protect(own_unit);   /* B2: the owner of the open menu takes no damage meanwhile (the world runs) */
+    } else if (mw_on) {
+        mw_on = 0;
+        if (mw_unit && rd32(mw_unit + 0xF3C) & MW_BAN)
+            wr32(mw_unit + 0xF3C, rd32(mw_unit + 0xF3C) & ~MW_BAN);
+        downed1_protect(0);
+        r1_log("split: item menu closed: the stock pause rules again, input of unit %08x free", mw_unit);
+        mw_unit = 0;
+    }
+}
+
 static void item_menu_mask(int on, unsigned mask)   /* mask: 1 = viewport 0 (the first human's half), 4 = viewport 2 (the second human's half) */
 {
     unsigned su = rd32(AD.unitmgr_ptr);
@@ -703,8 +759,8 @@ static void item_menu_mask(int on, unsigned mask)   /* mask: 1 = viewport 0 (the
 }
 
 /* a full-screen GUI that the engine draws in every viewport is running: managers 2 (game over), 3 (pause) have unit flags 0xC00 set while they run (live), manager 5
- * (item / map menu manager) while its bit 0x800 is set (static: its update only runs with 0x4800; unverified live) */
-static int gui_running(void)   /* 1 = pause / game over (a load can follow), 2 = item / map menu (verified live: flags 0x4800 while open), 0 = none */
+ * (item / map menu manager) while its bit 0x800 is set (static: its update only runs with 0x4800; unverified live), and uGUI_MyBagHD (+0x148 & 1) returns 3 (whole view Item Box). */
+static int gui_running(void)   /* 1 = pause / game over, 2 = item / map menu, 3 = weapon/item box (uGUI_MyBagHD), 0 = none */
 {
     unsigned ck = rd32(AD.cockpit_ptr);
     for (unsigned k = 2; ck && k <= 3; k++) {
@@ -715,6 +771,39 @@ static int gui_running(void)   /* 1 = pause / game over (a load can follow), 2 =
     unsigned sub = ck ? rd32(ck + 0x3C) : 0;
     if (sub && (rd32(sub + 0xC) & 0x4800) == 0x4800)
         return 2;
+    unsigned su = rd32(AD.unitmgr_ptr);
+    if (su) {
+        static unsigned vt_c[32];
+        static signed char vt_bag[32];
+        static int vt_n;
+        unsigned u = rd32(su + 0x2C + 0x18 * (unsigned)COCKPIT_GROUP);
+        for (int guard = 0; u && guard < 200; guard++, u = rd32(u + 0x14)) {
+            unsigned vt = rd32(u);
+            if (!vt)
+                continue;
+            int idx = -1;
+            for (int k = 0; k < vt_n; k++)
+                if (vt_c[k] == vt) {
+                    idx = k;
+                    break;
+                }
+            if (idx < 0) {
+                char cn[48];
+                int bag = classes_object_name(u, cn, sizeof cn) && !strncmp(cn, "uGUI_MyBag", 10);
+                if (vt_n < 32) {
+                    idx = vt_n++;
+                    vt_c[idx] = vt;
+                    vt_bag[idx] = (signed char)bag;
+                } else if (bag && (rd32(u + 0x148u) & 1u) != 0u) {
+                    return 3;
+                } else {
+                    continue;
+                }
+            }
+            if (vt_bag[idx] && (rd32(u + 0x148u) & 1u) != 0u)
+                return 3;
+        }
+    }
     return 0;
 }
 
@@ -735,9 +824,18 @@ static void menu_frame(int gui)
                 menu_enter(1);   /* BACK */
             else if (edge & 0x0010)
                 menu_enter(2);   /* START */
+            else if (capture_wbox_p2())
+                menu_enter(6);   /* rel028: uWeaponBox / Item Box opened by the second human */
             else if (xg_hook && xg_hook(SPLIT_XG_WANT_ENTER))
                 menu_enter(3);   /* scan1: his Genesis */
+        } else if (gui == 3 && !suspended && active && capture_hooks_ready() && capture_wbox_p2()) {
+            menu_enter(6);       /* rel028: fallback if State 1->2 opened uGUI_MyBagHD in one pass */
         }
+        return;
+    }
+    if (mx.kind == 6) {   /* rel028: keep own_slot and pads on P2 until uWeaponBox finished saving custom parts in sItemBox (0x855F50) and closed */
+        if (!capture_wbox_p2())
+            menu_leave("the weapon box is closed");
         return;
     }
     if (mx.kind == 3) {   /* scan1: not a menu: it ends when scan1 says his Genesis use is over (a pause / cutscene meanwhile is whole view anyway) */
@@ -1460,6 +1558,7 @@ static void scene_log_pass(void);   /* fix023 LAB (below, with the probes) */
 /* ====================================================================== viewports ====================================================================== */
 static void teardown(const char *why)
 {
+    menu_world_frame(0);   /* rel028c: an item menu that was open when the split goes away must not leave its owner banned */
     aim_view(0, 0, 0);
     scope2_frame(0, 0);
     exam_end(why);
@@ -1518,6 +1617,8 @@ static void fall_rescue(unsigned own_unit, unsigned other_unit)
 
 /* ====================================================================== partner gate v1 (fix026g, leash1.h) ====================================================================== */
 extern void menu_strip_cut(int kind, unsigned ms);   /* menu.c: the in-game strip; 4 = L1G_LEASH_FAR, 5 = L1G_LEASH_GATE */
+extern int hunk2_covers(void);   /* hunk2_game.inc (world1_game.c): 1 = Hunk is given as the second human for the story's solo part */
+
 static ls_t ls_g;
 static ds_t ds_g;   /* rel027u: descent follow (descent1.h) */
 static unsigned ls_n_pass, ls_n_active;
@@ -1665,7 +1766,7 @@ void split_frame(void)
     static s1_unit other_s1;   /* ep1-solo: FsmSetEnablePartner(0) keeps the unit in the list and clears its update + draw bits (+0xC 0x400 | 0x800) */
     if (s1_unit_step(&other_s1, other_unit, other_unit ? rd32(other_unit + 0xC) : 0, -1, GetTickCount()))
         r1_log("split: the other human (unit %08x) is %s", other_unit, other_s1.off ? "switched off by the story (solo part)" : "back in play");
-    int solo = !other_unit || other_s1.off;
+    int solo = !other_unit || (other_s1.off && !hunk2_covers());   /* rel028d: a second human (Hunk) is coming for the story's solo part: no whole view, no strip */
     if (!active) {
         r1_log("split: starting (%s, manager 0 %08x manager 1 %08x)", vertical ? "side by side" : "top/bottom", mgr0, mgr1);
         capture_state_t cs;
@@ -1692,8 +1793,12 @@ void split_frame(void)
     }
     int gui_raw = gui;
     if (half_menus && gui == 2)
-        gui = 0;   /* rel027h: the item menu stays in its opener's half (item_menu_mask below); pause / game over are still whole view */
+        gui = 0;   /* rel027h: the item menu stays in its opener's half (item_menu_mask below); pause / game over / item box are whole view */
     item_menu_mask(gui_raw == 2 && gui == 0, mx.on && mx.kind == 1 ? 4u : 1u);
+    {   /* rel028c: only the item menu (sIDCockpit state 8) and only with both humans in play; every other pause state stays stock */
+        unsigned ck = rd32(AD.cockpit_ptr);
+        menu_world_frame(gui_raw == 2 && !solo && ck && rd32(ck + 0x24) == 8);
+    }
     if (mx.on && !half_menu_open())
         gui = gui ? gui : 3;   /* the second human's menu is about to open: whole view from the first pass on (own slot flips, the cameras would swap sides) */
     /* The demo scheduler (cutscenes) and the title put their own camera object on viewport 0 (0x891E07 keeps the old one and restores it afterwards); the pause menu, the
@@ -1712,6 +1817,8 @@ void split_frame(void)
                 if (why == SPLIT_SUSP_CAMERA || why == SPLIT_SUSP_SCENE)
                     split_gate_request(why == SPLIT_SUSP_SCENE ? "a scene starts (split)" : "a cutscene camera starts (split)");
             }
+            if (why == SPLIT_SUSP_SOLO && suspended != SPLIT_SUSP_SOLO)
+                menu_strip_cut(6, 9000);   /* rel028 (issue #3 Ep 1-3): inform both players why split paused */
             suspended = why, why_logged = GetTickCount();
             r1_log("split: whole view (%s%s)", gui ? "pause / game over / item menu" : cutscene ? "cutscene or other camera on viewport 0" : scene ? "scene: " : "the other human has no character (solo part)",
                    scene && !gui && !cutscene ? scene_why : "");
@@ -1830,6 +1937,14 @@ void split_emergency_off(void)
 void split_set_layout(int layout) { layout_req = layout == SPLIT_TOP_BOTTOM ? SPLIT_TOP_BOTTOM : SPLIT_SIDE_BY_SIDE; }
 void split_set_hud(int on) { hud_req = on != 0; }
 int split_is_active(void) { return active && !suspended; }
+/* rel028b (issue #3 item 4): is the human shown in viewport k (the target of that viewport's camera manager) in danger (unit +0xF04 condition >= 1)? -1 = unknown. Render thread, read only. */
+int split_view_danger(int viewport)
+{
+    unsigned r = root(), m = r ? rd32(r + (viewport ? 0xCE4u : 0xCE0u)) : 0, u = m ? rd32(m + 0x74u) : 0;
+    if (!active || suspended || u < 0x10000u)
+        return -1;
+    return rd32(u + 0xF04u) >= 1u ? 1 : 0;
+}
 unsigned split_second_minimap(void) { return hud.mm; }   /* the second HUD set's uMiniMapManager (0 = none): mapptn1_game.c logs what it shows */
 
 void split_get_state(split_state_t *st)
@@ -2109,6 +2224,11 @@ void split_cmd(const char *arg, char *out, int size)
         if (a1[0])
             d3d_hudfit_set(atoi(a1));
         snprintf(out, (size_t)size, "HUD fit %s (%u GUI projections adjusted so far)", d3d_hudfit_is_on() ? "ON" : "OFF (old behaviour)", d3d_hudfit_count());
+    } else if (!strcmp(sub, "greyfix")) {   /* rel028b: split greyfix [0|1]: the low-health grey pass is drawn only in the half of the human who is in danger (1, default) or in both halves (0, stock) */
+        extern volatile LONG d3d_greyfix_on;
+        if (a1[0])
+            d3d_greyfix_on = atoi(a1) != 0;
+        snprintf(out, (size_t)size, "low-health grey per half: %s", d3d_greyfix_on ? "only in the endangered human's half (ON)" : "stock (in both halves)");
     } else if (!strcmp(sub, "scanbars")) {   /* rel027z: split scanbars [0|1]: the strips of a half outside the scanner frame's 16:9 box are black while the scan view is open (1, default) or show the filtered world (0, stock) */
         extern volatile LONG d3d_scanbars_on;
         if (a1[0])
@@ -2208,6 +2328,10 @@ void split_cmd(const char *arg, char *out, int size)
         if (a1[0] >= '0' && a1[0] <= '9')
             exam_sw = atoi(a1) != 0;
         snprintf(out, (size_t)size, "story examine per half %s: examines seen %u (by the second human %u), now %s", exam_sw ? "ON" : "off (stock)", n_exam, n_exam_p2, ex.on ? (ex.by ? "running (second human)" : "running (first human)") : "idle");
+    } else if (!strcmp(sub, "menuworld")) {   /* rel028c: split menuworld [0|1]: the item menu does not freeze the other human (0 = the stock pause of the whole world) */
+        if (a1[0])
+            menu_world = atoi(a1) ? 1 : 0;
+        snprintf(out, (size_t)size, "menu world %s: item menus that kept the world running %u, now %s", menu_world ? "ON" : "off (stock pause)", mw_n, mw_on ? "RUNNING" : "idle");
     } else if (!strcmp(sub, "halfmenu")) {   /* rel027h: split halfmenu [0|1]: the item menu / the second human's Genesis stay in their half (0 = the old whole view) */
         if (a1[0])
             half_menus = atoi(a1) ? 1 : 0;

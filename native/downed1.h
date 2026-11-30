@@ -17,4 +17,7 @@ int downed1_own_down(void);
 /* rel026: the split screen's Downed / revive rule from the lobby row (flags as the session record: bit 0 = rule, bits 1..2 = bleed-out preset); any thread; the default is ON, 60 s */
 void downed1_set_local(unsigned flags);
 
+/* rel028c (item B2): no damage for this unit while it is set (0 = off); split.c sets it for the owner of an open item menu while the world keeps running. Installs the Damage hook when needed. */
+void downed1_protect(unsigned unit);
+
 #endif

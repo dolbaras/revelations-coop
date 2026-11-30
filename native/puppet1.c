@@ -143,7 +143,7 @@ static void push_rec(p1_rx *r, const cp_pad_rec *rec, uint32_t ts)
         if (r->sink.cam_yaw && r->sink.cam_yaw(r->sink.user, &yaw)) p1_stick_from_world((float)rec->lx, (float)rec->ly, yaw, &c.lx, &c.ly);
         else c.lx = 0, c.ly = 0, r->st.world_nocam++;
         r->last_wx = (float)rec->lx, r->last_wz = (float)rec->ly;
-        c.rx = 0, c.ry = 0;
+        c.rx = r->rot_rx, c.ry = 0;   /* rel028c: a world-frame record has no turn of its own: the heading loop's command */
     }
     rec = &c;
     int ok = r->sink.push ? r->sink.push(r->sink.user, rec, seq, ts) : 0;
@@ -449,6 +449,42 @@ int p1_state_fill(cp_state *st, const p1_snapshot *s, uint16_t scene_flags, int 
         if (dx * dx + dz * dz > 500.0f * 500.0f) f |= CP_SF_TELEPORT;
     }
     st->flags = f;
+    if (s->face_valid) {   /* rel028c: the facing travels in aim / aimv / elev (unused by Revelations 1 before) */
+        float r = s->face_yaw * 0.01745329252f;
+        st->aim = p1_wrap_deg(s->face_yaw), st->aimv[0] = sinf(r), st->aimv[1] = 0.0f, st->aimv[2] = cosf(r);
+        float p = s->pitch > 89.0f ? 89.0f : s->pitch < -89.0f ? -89.0f : s->pitch;
+        st->elev = (int16_t)lrintf(p * 100.0f);
+    }
+    return 1;
+}
+
+float p1_wrap_deg(float d)
+{
+    while (d > 180.0f) d -= 360.0f;
+    while (d < -180.0f) d += 360.0f;
+    return d;
+}
+int16_t p1_heading_cmd(float cur_deg, float target_deg, float *err_deg)
+{
+    float e = p1_wrap_deg(target_deg - cur_deg);
+    if (err_deg) *err_deg = e;
+    float a = fabsf(e);
+    if (a < P1_HEAD_DEAD) return 0;
+    float m = (float)P1_HEAD_MIN + (a - P1_HEAD_DEAD) * P1_HEAD_SLOPE;
+    if (m > (float)P1_HEAD_MAX) m = (float)P1_HEAD_MAX;
+    return (int16_t)(e > 0 ? -(int)m : (int)m);   /* +rx lowers the yaw: a positive error (target above the puppet) needs a negative stick */
+}
+void p1_rx_face(p1_rx *r, int valid, float yaw_deg)
+{
+    r->face_valid = valid;
+    if (valid) r->face_yaw = yaw_deg;
+    else r->rot_rx = 0;
+}
+int p1_face_from_state(const cp_state *st, float *yaw_deg)
+{
+    float l = st->aimv[0] * st->aimv[0] + st->aimv[2] * st->aimv[2];
+    if (l < 0.5f || !isfinite(st->aim) || st->aim > 181.0f || st->aim < -181.0f) return 0;
+    *yaw_deg = st->aim;
     return 1;
 }
 

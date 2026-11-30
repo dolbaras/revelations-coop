@@ -955,7 +955,18 @@ static void session_watch(int idle, l1_strip_in *st)
     if (g_cut_kind) {   /* sync022: a movie strip asked by cut1_game.inc */
         int ck = g_cut_kind;
         g_cut_kind = 0;
-        strip_show(ck == 1 ? L1G_CUT_WAIT : ck == 2 ? L1G_CUT_PARTNER_SKIP : ck == 4 ? L1G_LEASH_FAR : ck == 5 ? L1G_LEASH_GATE : L1G_CUT_SELF_SKIP, in.last_peer[0] ? in.last_peer : in.peer_name, g_cut_ms ? g_cut_ms : 600);
+        if (ck == 6) {   /* rel028 (issue #3 Ep 1-3): split screen temporarily paused for a solo story segment */
+            capture_state_t cs;
+            capture_get_state(&cs);
+            int own = capture_own_effective();
+            unsigned ou = own >= 0 && own < 2 && cs.role[own].enabled ? cs.role[own].unit : 0;
+            char cn[96] = "";
+            int person = ou && classes_object_name(ou, cn, sizeof cn) ? l1_person_from_class(cn) : -1;
+            const char *who = l1_person_name(person < 0 ? 0 : person, detect_lang());
+            strip_show(L1G_SPLIT_SOLO, who, g_cut_ms ? g_cut_ms : 9000);
+        } else {
+            strip_show(ck == 1 ? L1G_CUT_WAIT : ck == 2 ? L1G_CUT_PARTNER_SKIP : ck == 4 ? L1G_LEASH_FAR : ck == 5 ? L1G_LEASH_GATE : L1G_CUT_SELF_SKIP, in.last_peer[0] ? in.last_peer : in.peer_name, g_cut_ms ? g_cut_ms : 600);
+        }
     }
     if (!insession) g_played = 0, g_title_idle_since = 0, g_role_seen = -1;
     /* rev1 live 16: the host's title Continue of a co-op save put the save's roles back (lk_force_roles): the line on both PCs, this PC's character named */

@@ -2,7 +2,7 @@
 #define R1_H
 #include <windows.h>
 
-#define R1_VERSION "0.2.7"
+#define R1_VERSION "0.2.8"
 #define R1_PRODUCT "Resident Evil Revelations Co-op"   /* pausenative: the mod's name, shown with the version at the title and on the pause page */
 #define R1_URL "github.com/dolbaras/revelations-coop"
 
@@ -90,6 +90,7 @@ int inject_key_lookup(const char *name, int *dik, int *vk);
 void inject_key(int dik, int ms);
 void inject_key_up(int dik);
 void inject_mouse_move(int dx, int dy, int wheel);
+void inject_mouse_hold(int dx, int dy, int ms);   /* rel028c LAB */
 void inject_mouse_button(int n, int ms);
 void inject_mouse_button_up(int n);
 void inject_cursor(int on, int x, int y);

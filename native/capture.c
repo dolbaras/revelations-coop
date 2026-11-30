@@ -611,6 +611,15 @@ static unsigned pad_buttons(int slot)
     memset(g, 0, sizeof g);
     return testmode_pad_peek(slot, g) ? (unsigned)*(unsigned short *)g : 0u;
 }
+static int pad_stick_active(int slot)
+{
+    unsigned char g[12];
+    memset(g, 0, sizeof g);
+    if (!testmode_pad_peek(slot, g))
+        return 0;
+    short lx = *(short *)(g + 4), ly = *(short *)(g + 6);
+    return lx > 6000 || lx < -6000 || ly > 6000 || ly < -6000;
+}
 
 /* fix026i: WHOSE prompt may a press fire. The manager update (0x412600) reads ONE pad (the current pad slot) and gives that pad state to EVERY registered command: the examine prompt of the
  * first human fired on the second human's press (the central update runs in his context as soon as he operates any object) and the second human could never press a prompt of the first
@@ -637,6 +646,9 @@ static int ia_story_other_now(void)
 #define IA_OC_MAX 1024
 static unsigned ia_oc[IA_OC_MAX];
 static volatile unsigned ia_oc_n;
+static unsigned ia_coop_oc[64];
+static volatile unsigned ia_coop_oc_n;
+static volatile int ia_coop_other_near;
 static int ia_is_object_cmd(unsigned cmd)
 {
     unsigned n = ia_oc_n;
@@ -645,26 +657,39 @@ static int ia_is_object_cmd(unsigned cmd)
             return 1;
     return 0;
 }
+static int ia_is_coop_cmd(unsigned cmd)
+{
+    unsigned n = ia_coop_oc_n;
+    for (unsigned i = 0; i < n && i < 64u; i++)
+        if (ia_coop_oc[i] == cmd)
+            return 1;
+    return 0;
+}
 static void ia_scan_objcmds(void)
 {
-    unsigned sa = rd32(0x11695C4u), n = 0;
-    static unsigned tmp[IA_OC_MAX];
-    static const struct { unsigned off, cls; } lists[2] = {{0xBCu, 0x80060000u}, {0xA8u, 0x80040000u}};
-    for (int l = 0; l < 2 && sa; l++) {
-        unsigned cnt = rd32(sa + lists[l].off + 4), arr = rd32(sa + lists[l].off + 0x10);
+    unsigned sa = rd32(0x11695C4u), n = 0, cn = 0;
+    static unsigned tmp[IA_OC_MAX], ctmp[64];
+    static const unsigned offs[3] = {0xBCu, 0xA8u, 0x94u};   /* rel028b: +0x94 = the ground weapons / sub weapons (uWpGnd*, class 0x8005xxxx), proven live in 4-1 */
+    for (int l = 0; l < 3 && sa; l++) {
+        unsigned cnt = rd32(sa + offs[l] + 4), arr = rd32(sa + offs[l] + 0x10);
         if (cnt > 2000 || !arr)
             continue;
         for (unsigned i = 0; i < cnt && n < IA_OC_MAX; i++) {
             unsigned e = rd32(arr + 4 * i), u = e ? rd32(e + 4) : 0;
-            if (u < 0x10000 || (rd32(u + 0xE28) & 0xF00F0000u) != lists[l].cls)
+            if (u < 0x10000 || !ia_list_cls_ok(l, rd32(u + 0xE28)))
                 continue;
             unsigned c = l ? u + 0xFB0 : rd32(u + 0xF3C);
-            if (c > 0x10000)
+            if (c > 0x10000) {
                 tmp[n++] = c;
+                if (l == 0 && cn < 64u && ia_is_door2p_vt(rd32(u)))
+                    ctmp[cn++] = c;
+            }
         }
     }
     memcpy(ia_oc, tmp, n * sizeof(unsigned));
     ia_oc_n = n;
+    memcpy(ia_coop_oc, ctmp, cn * sizeof(unsigned));
+    ia_coop_oc_n = cn;
 }
 static int ia_is_story_cmd(unsigned cmd)
 {
@@ -731,6 +756,11 @@ static int ia_cmd_in_unit(unsigned cmd, unsigned unit, unsigned *where, int via_
         *where = 0x12A8u;
         return 1;
     }
+    unsigned vital = rd32(unit + 0x1364u);   /* rel028: cVitalControl +0x94 (0x6A513C QTE) belongs to its owning human unconditionally */
+    if (ia_ptr_ok(vital) && rd32(vital + 0x94u) == cmd) {
+        *where = 0x10094u;
+        return 2;
+    }
     for (unsigned off = 0; via_pointer && off < 0x1800u; off += 4) {   /* lab diagnostic only (`cap ia uptr 1`): any word of the unit that is the command */
         unsigned v = rd32(unit + off);
         if (v == cmd) {
@@ -747,10 +777,51 @@ static int ia_cmd_in_unit(unsigned cmd, unsigned unit, unsigned *where, int via_
     }
     return 0;
 }
+static int ia_enemy_cmd_owner(unsigned cmd)   /* rel028: enemy grab / counter QTEs ([enemy+0x145C], [enemy+0x1470]) belong to the victim / grabbed human */
+{
+    unsigned en = 0;
+    static const unsigned offs[2] = {0x38u, 0x44u};
+    for (int k = 0; k < 2 && !en; k++) {
+        unsigned f = rd32(cmd + offs[k]);
+        if (!ia_ptr_ok(f))
+            continue;
+        unsigned fn = rd32(f), cand = rd32(f + 4);
+        if ((fn == 0x571780u || fn == 0x56CFB0u || fn == 0x56CFC0u || fn == 0x56CFD0u || fn == 0xF08370u ||
+             fn == 0x56EFE0u || fn == 0x56D170u || fn == 0x56D030u || fn == 0x56D160u) &&
+            ia_ptr_ok(cand) && (rd32(cand + 0xE28) & 0xF00F0000u) == 0x80030000u)
+            en = cand;
+    }
+    if (!en)
+        return -1;
+    int own = capture_own_effective();
+    unsigned ua = unit_by_slot((unsigned)own), ub = unit_by_slot((unsigned)(1 - own));
+    unsigned v1 = rd32(en + 0xFE8u), v2 = rd32(en + 0x1010u), ser = rd32(cmd + 0x118u);
+    if (ub && (v1 == ub || v2 == ub)) return 1;
+    if (ua && (v1 == ua || v2 == ua)) return 0;
+    if (ser && ser != 0xBu) {
+        if (ub && ser == rd32(ub + 0xE2Cu)) return 1;
+        if (ua && ser == rd32(ua + 0xE2Cu)) return 0;
+    }
+    if (ub && rd32(ub + 0xF08u) == 4u) return 1;
+    if (ua && rd32(ua + 0xF08u) == 4u) return 0;
+    if (ub && ua) {
+        float ex = rdf_(en + 0x40), ez = rdf_(en + 0x48);
+        float da = (rdf_(ua + 0x40) - ex) * (rdf_(ua + 0x40) - ex) + (rdf_(ua + 0x48) - ez) * (rdf_(ua + 0x48) - ez);
+        float db = (rdf_(ub + 0x40) - ex) * (rdf_(ub + 0x40) - ex) + (rdf_(ub + 0x48) - ez) * (rdf_(ub + 0x48) - ez);
+        return (db <= IA_REACH * IA_REACH && db < da) ? 1 : 0;
+    }
+    return -1;
+}
 static int ia_unit_owner(unsigned cmd, unsigned *where)   /* 1 = the other human's unit holds it, 0 = the own human's, -1 = neither */
 {
     if (!ia_sw_uown || cmd < 0x10000u)
         return -1;
+    int eo = ia_enemy_cmd_owner(cmd);
+    if (eo >= 0) {
+        if (where)
+            *where = 0xE0000u;
+        return eo;
+    }
     int own = capture_own_effective();
     DWORD now = GetTickCount();
     int slot = -1;
@@ -816,7 +887,8 @@ static unsigned ia_hide(unsigned m, const ia_tab *t, int ctx_other, unsigned *no
 {
     unsigned n = 0, head = rd32(m + 0x38), end = rd32(m + 0x3C), prev = 0, cur = head;
     for (unsigned guard = 0; cur && cur != end && guard < 64 && n < IA_HIDE_MAX; guard++) {
-        unsigned cmd = rd32(cur + 0x10), next = rd32(cur + 8), hide = cmd > 0x10000 && (ctx_other ? !ia_cmd_of_other(cmd, t) : ia_cmd_of_other(cmd, t));
+        unsigned cmd = rd32(cur + 0x10), next = rd32(cur + 8);
+        unsigned hide = cmd > 0x10000 && !ia_is_coop_cmd(cmd) && (ctx_other ? !ia_cmd_of_other(cmd, t) : ia_cmd_of_other(cmd, t));
         if (hide) {
             nodes[n] = cur, prevs[n] = prev, n++;
             if (prev)
@@ -838,10 +910,64 @@ static void ia_unhide(unsigned m, unsigned n, const unsigned *nodes, const unsig
             wr32(m + 0x38, nodes[k]);
     }
 }
+static int ia_qte_other_active(void)
+{
+    if (!ia_sw_uown)
+        return 0;
+    int own = capture_own_effective();
+    unsigned ub = unit_by_slot((unsigned)(1 - own));
+    if (ub && rd32(ub + 0xF08u) == 4u)
+        return 1;
+    return ia_unit_other_any();
+}
+static volatile unsigned ia_wbox_p2;
+static volatile DWORD ia_wbox_t;
+
+unsigned capture_wbox_p2(void)
+{
+    unsigned u = ia_wbox_p2;
+    if (!u)
+        return 0;
+    if (rd32(u + 0xE28u) != 0x80061205u) {
+        ia_wbox_p2 = 0;
+        ia_wbox_t = 0;
+        return 0;
+    }
+    unsigned mgr = rd32(u + 0xE80u), st = mgr > 0x10000u ? rd32(mgr + 0x3Cu) : 0u;
+    unsigned req = mgr > 0x10000u ? rd32(mgr + 0x20u) : 0xFFFFFFFFu;
+    unsigned mb = rd32(u + 0xFB4u);
+    int mb_open = mb > 0x10000u && (rd32(mb + 0x148u) & 1u) != 0u;
+    DWORD wt = ia_wbox_t;
+    if (st == 1u || st == 2u || req == 1u || req == 2u || mb_open ||
+        (wt && (DWORD)(GetTickCount() - wt) < 600u))
+        return u;
+    ia_wbox_p2 = 0;
+    ia_wbox_t = 0;
+    return 0;
+}
+
+static int ia_wbox_event_active(capu_t *c)
+{
+    if (!ia_live || !c || !ia_human_in_event(c))
+        return 0;
+    const ia_tab *t = &ia_tabs[ia_cur & 1];
+    for (unsigned i = 0; i < t->n; i++) {
+        if (t->e[i].item)
+            continue;
+        unsigned u = t->e[i].unit;
+        if (u > 0x10000u && rd32(u + 0xE28u) == 0x80061205u) {
+            ia_wbox_p2 = u;
+            ia_wbox_t = GetTickCount() | 1u;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void ia_act_call(unsigned self, capu_t *c, const ia_tab *t)
 {
     unsigned nodes[IA_HIDE_MAX], prevs[IA_HIDE_MAX], n = 0;
-    int on = ia_sw_own && ia_live && t && (t->n || ia_story_other_any() || ia_unit_other_any()) && self == rd32(0x1169390u);
+    int on = ia_sw_own && ia_live && t && (t->n || ia_story_other_any() || ia_unit_other_any() || ia_coop_other_near) && self == rd32(0x1169390u);
     if (on)
         n = ia_hide(self, t, c != NULL, nodes, prevs);
     if (c)
@@ -856,6 +982,24 @@ static void ia_act_call(unsigned self, capu_t *c, const ia_tab *t)
                 r1_log("interact: the action update runs for %s: %u command(s) of the other human taken out of its list", c ? "the other human" : "the own human", n);
         }
     }
+    if (c && t) {   /* rel028: track uWeaponBox opened by the other human before state 2 reads own_slot / sItemBox */
+        unsigned um = c->unit > 0x10000u ? rd32(c->unit + 0xE80u) : 0u;
+        int in_ev = ia_human_in_event(c) || (um > 0x10000u && (rd32(um + 0x3Cu) == 0u || rd32(um + 0x48u) == 2u));
+        for (unsigned i = 0; i < t->n; i++) {
+            if (t->e[i].item)
+                continue;
+            unsigned u = t->e[i].unit;
+            if (u > 0x10000u && rd32(u + 0xE28u) == 0x80061205u) {
+                unsigned mgr = rd32(u + 0xE80u), st = mgr > 0x10000u ? rd32(mgr + 0x3Cu) : 0u;
+                unsigned req = mgr > 0x10000u ? rd32(mgr + 0x20u) : 0xFFFFFFFFu;
+                if ((st >= 1u && st <= 3u) || req == 1u || req == 2u || in_ev) {
+                    ia_wbox_p2 = u;
+                    ia_wbox_t = GetTickCount() | 1u;
+                    break;
+                }
+            }
+        }
+    }
 }
 
 /* sActionCommand::update (vf6): the single reader of the buttons */
@@ -865,7 +1009,8 @@ static void FC hook_act(unsigned self)
     if (ia_live && ia_sw_central) {
         LONG cur = ia_cur;
         const ia_tab *t = &ia_tabs[cur & 1];
-        int story = ia_story_other_any() || ia_unit_other_any();
+        int qte_other = ia_qte_other_active();
+        int story = ia_story_other_any() || qte_other || ia_coop_other_near;
         capu_t *o = t->n || story ? ia_other_cap(cur) : NULL;
         if (o) {
             int own = capture_own_effective();
@@ -877,7 +1022,8 @@ static void FC hook_act(unsigned self)
                 }
             unsigned ob = pad_buttons(o->pad), ab = a ? pad_buttons(a->pad) : pad_buttons(own);
             ia_last_other_btn = ob, ia_last_own_btn = ab;
-            if (ia_central_ctx(ob, ab, t->n + (story ? 1u : 0u)))
+            int stick = qte_other && pad_stick_active(o->pad);
+            if (ia_central_ctx_ex(ob, ab, t->n + (story ? 1u : 0u), stick, qte_other))
                 c = o;
         }
         InterlockedIncrement(&ia_n_central);
@@ -904,8 +1050,11 @@ static int ia_sprite_owner_view(unsigned spr)
     unsigned end = rd32(m + 0x3C), cur = rd32(m + 0x38);
     for (unsigned guard = 0; cur && cur != end && guard < 64; guard++, cur = rd32(cur + 8)) {
         unsigned cmd = rd32(cur + 0x10), icon = cmd > 0x10000 ? rd32(cmd + 0xE0) : 0;
-        if (icon > 0x10000 && rd32(icon) == 0xFEC370u && (spr == icon + 0x50 || spr == icon + 0x2D0))
+        if (icon > 0x10000 && rd32(icon) == 0xFEC370u && (spr == icon + 0x50 || spr == icon + 0x2D0)) {
+            if (ia_is_coop_cmd(cmd))
+                return -1;
             return ia_cmd_of_other(cmd, t) ? (int)(ia_view ? ia_view : 2u) : 0;
+        }
     }
     return -1;
 }
@@ -1282,8 +1431,8 @@ static void ia_list_objs(char *out, int size, const char *filter)
 {
     unsigned sa = rd32(0x11695C4u);
     int o = snprintf(out, (size_t)size, "sArrange %08x (class filter '%s')", sa, filter && filter[0] ? filter : "-");
-    static const struct { unsigned off; const char *nm; } lists[2] = {{0xBCu, "obj"}, {0xA8u, "item"}};
-    for (int l = 0; l < 2 && sa; l++) {
+    static const struct { unsigned off; const char *nm; } lists[3] = {{0xBCu, "obj"}, {0xA8u, "item"}, {0x94u, "weap"}};
+    for (int l = 0; l < 3 && sa; l++) {
         unsigned cnt = rd32(sa + lists[l].off + 4), arr = rd32(sa + lists[l].off + 0x10);
         if (cnt > 2000 || !arr)
             continue;
@@ -1296,7 +1445,7 @@ static void ia_list_objs(char *out, int size, const char *filter)
             if (filter && filter[0] && filter[0] != '-' && !strstr(cn, filter))
                 continue;
             unsigned char spent = 0;
-            if (l == 1)
+            if (l >= 1)
                 r1_safe_read((void *)(e + 0xD8), &spent, 1);
             unsigned mgr = l == 0 ? rd32(u + 0xE80) : 0;
             o += snprintf(out + o, (size_t)(size - o), "\n%s %08x %-24s (%.0f,%.0f,%.0f) cls %08x serial %u kind %u owner %u state %08x spent %u", lists[l].nm, u, cn, (double)rdf_(u + 0x40),
@@ -1560,16 +1709,18 @@ static void ia_scan(void)
     int ci = cb && cb->flip && !cb->lost ? (int)(cb - caps) : -1;
     unsigned sa = rd32(0x11695C4u);
     static ia_obj objs[256];
+    static uint8_t is_sw[256];
     unsigned n = 0;
     float pa[3] = {0, 0, 0}, pb[3] = {0, 0, 0};
-    int a_ok = 0, b_ok = ci >= 0 && ub;
+    int a_ok = 0, b_ok = ci >= 0 && ub, coop_near = 0;
+    int b_ev = cb && b_ok ? ia_human_in_event(cb) : 0;   /* rel028b: the other human is in an object event now (a door / box / switch he operates) */
     if (ua)
         pa[0] = rdf_(ua + 0x40), pa[1] = rdf_(ua + 0x44), pa[2] = rdf_(ua + 0x48), a_ok = 1;
     if (b_ok) {
         pb[0] = rdf_(ub + 0x40), pb[1] = rdf_(ub + 0x44), pb[2] = rdf_(ub + 0x48);
-        static const struct { unsigned off, cls; } lists[2] = {{0xBCu, 0x80060000u}, {0xA8u, 0x80040000u}};
-        for (int l = 0; l < 2 && sa && n < 256; l++) {
-            unsigned cnt = rd32(sa + lists[l].off + 4), arr = rd32(sa + lists[l].off + 0x10);
+        static const unsigned offs[3] = {0xBCu, 0xA8u, 0x94u};
+        for (int l = 0; l < 3 && sa && n < 256; l++) {
+            unsigned cnt = rd32(sa + offs[l] + 4), arr = rd32(sa + offs[l] + 0x10);
             if (cnt > 2000 || !arr)
                 continue;
             for (unsigned i = 0; i < cnt && n < 256; i++) {
@@ -1577,25 +1728,32 @@ static void ia_scan(void)
                 if (!u || u < 0x10000)
                     continue;
                 unsigned char spent = 0;
-                if (l == 1 && r1_safe_read((void *)(e + 0xD8), &spent, 1) && spent)
+                if (l >= 1 && r1_safe_read((void *)(e + 0xD8), &spent, 1) && spent)
                     continue;
-                if ((rd32(u + 0xE28) & 0xF00F0000u) != lists[l].cls)
+                if (!ia_list_cls_ok(l, rd32(u + 0xE28)))
                     continue;
                 float x = rdf_(u + 0x40), y = rdf_(u + 0x44), z = rdf_(u + 0x48);
                 float dx = pb[0] - x, dz = pb[2] - z;
+                if (l == 0 && ia_is_door2p_vt(rd32(u))) {
+                    if (dx * dx + dz * dz <= IA_REACH * IA_REACH && fabsf(pb[1] - y) <= IA_DY)
+                        coop_near = 1;
+                    continue;
+                }
                 if (dx * dx + dz * dz > (IA_KEEP + 100.0f) * (IA_KEEP + 100.0f))
                     continue;
-                objs[n].unit = u, objs[n].mgr = l == 0 ? rd32(u + 0xE80) : 0, objs[n].x = x, objs[n].y = y, objs[n].z = z, objs[n].item = (uint8_t)l;
+                is_sw[n] = (uint8_t)(l == 0 && ia_is_switch_vt(rd32(u)));
+                objs[n].unit = u, objs[n].mgr = l == 0 ? rd32(u + 0xE80) : 0, objs[n].x = x, objs[n].y = y, objs[n].z = z, objs[n].item = (uint8_t)(l ? 1 : 0);
                 if (objs[n].mgr) {
                     unsigned sid = ia_sid(objs[n].mgr);
-                    objs[n].busy = sid != 0 && sid != IA_ID_CLOSED;
+                    objs[n].busy = (uint8_t)ia_busy(sid, IA_ID_CLOSED, b_ev);   /* rel028b: only while the other human is really in an interaction */
                 } else
                     objs[n].busy = 0;
                 n++;
             }
         }
     }
-    ia_build(&ia_tabs[nxt], &ia_tabs[cur & 1], objs, n, pa, a_ok, pb, b_ok);
+    ia_coop_other_near = coop_near;
+    ia_build_ex(&ia_tabs[nxt], &ia_tabs[cur & 1], objs, n, pa, a_ok, pb, b_ok, is_sw);
     ia_capidx[nxt] = ci;
     {   /* the prompt icons: the other human's objects show them in HIS viewport, the ones he left go back to the first human's */
         const ia_tab *ot = &ia_tabs[cur & 1], *nt = &ia_tabs[nxt];
@@ -1705,9 +1863,15 @@ static volatile int padcurve_on = 1;
 static volatile LONG padcurve_n;
 static int pad1_is_real_human(void);   /* defined after src[] */
 static volatile int kbx_on = 1, kbx_req;   /* rel027z: the keyboard routing of a kbpad exchange (hook_kb below) */
+static volatile int kbx_scheme_fix = 1;    /* rel028c item C: `cap kbx scheme 0|1` */
+static volatile LONG kbxd_modefix;
+static volatile unsigned kbxd_held[2], kbxd_last_held[2], kbxd_analog[2], kbxd_mouse, kbxd_cur, kbxd_mode;
+static volatile int kbxd_last_rx[2], kbxd_last_ry[2];
 static volatile LONG kbx_n;
 
 /* PadData[k] is built from the raw pad of the current slot: build slot k from pad k */
+static volatile unsigned kbx_p2_scheme;
+static volatile int kbx_was_on;
 static void TC hook_padData(void *self, unsigned slot)
 {
     unsigned g = gp();
@@ -1715,7 +1879,25 @@ static void TC hook_padData(void *self, unsigned slot)
         int locked = lock_take();
         unsigned old = *(volatile unsigned *)(g + 0x870);
         unsigned kbm = 0;
-        int kbx_slot0 = kbx_on && kbx_req && slot == 0;   /* rel027z: the real gamepad is slot 0 while a kbpad exchange runs */
+        int kbx_active = kbx_on && kbx_req;
+        int kbx_slot0 = kbx_active && slot == 0;   /* rel027z: the real gamepad is slot 0 while a kbpad exchange runs */
+        if (!kbx_active && slot == 1) {
+            unsigned sch1 = *(volatile unsigned *)(g + 0x628 + 0x90 + 0x10);
+            if (sch1 < 6u)
+                kbx_p2_scheme = sch1;
+            else if (kbx_was_on) {
+                *(volatile unsigned *)(g + 0x628 + 0x90 + 0x10) = kbx_p2_scheme < 6u ? kbx_p2_scheme : 0u;
+                kbx_was_on = 0;
+            }
+        }
+        if (kbx_slot0) {   /* rel028: PadData[0]+0x10 stays 6 (keyboard) in kbpad; restore P2's gamepad scheme immediately so genesis/aim work */
+            unsigned sch0 = *(volatile unsigned *)(g + 0x628 + 0x10);
+            if (sch0 == 6u)
+                *(volatile unsigned *)(g + 0x628 + 0x10) = kbx_p2_scheme < 6u ? kbx_p2_scheme : 0u;
+            else if (sch0 < 6u)
+                kbx_p2_scheme = sch0;
+            kbx_was_on = 1;
+        }
         if (padcurve_on && ((slot == 1 && pad1_is_real_human()) || kbx_slot0)) {
             /* the Options "sensitivity" is written for the current slot 0 only (FUN_00888250): the second human's pad takes the same level (index 0..4 of table 0x11455c0, PadData+0x18) */
             unsigned sens = *(volatile unsigned *)(g + 0x628 + 0x18);
@@ -1726,9 +1908,16 @@ static void TC hook_padData(void *self, unsigned slot)
                 InterlockedIncrement(&padcurve_n);
             }
         }
+        unsigned kmode1 = 0xFFFFu;
+        if (kbx_active && kbx_scheme_fix && slot == 1) {   /* rel028c: the keyboard's slot is built in the keyboard mode (curve) even though the mode word is 0 outside the fill */
+            kmode1 = *(volatile unsigned *)(g + KB1_MODE_OFF);
+            *(volatile unsigned *)(g + KB1_MODE_OFF) = 1;
+        }
         *(volatile unsigned *)(g + 0x870) = slot;
         orig_padData(self, slot);
         *(volatile unsigned *)(g + 0x870) = old;
+        if (kmode1 != 0xFFFFu)
+            *(volatile unsigned *)(g + KB1_MODE_OFF) = kmode1;
         if (kbm)
             *(volatile unsigned *)(g + KB1_MODE_OFF) = kbm;
         if (locked)
@@ -1746,6 +1935,11 @@ static void TC hook_padData(void *self, unsigned slot)
  * the keyboard is routed to slot 1 (the current slot for the call of the keyboard-mode function) and the block of the real gamepad (slot 0) is the one kept through the wipe; the second human's
  * pad (slot 0 then) is built with the pad curve, the keyboard's slot with the keyboard curve (padcurve below). `cap kbx 0|1` (default 1; 0 = stock, lab A/B). */
 void capture_set_kbx(int on) { kbx_req = on != 0; }
+/* rel028c item C (ROOT CAUSE, live r28k4 / r28k6): FUN_00888FD0 (sGamePad_vf6, just before the keyboard fill, `__fastcall(sGamePad)`) leaves the keyboard mode (+0x874) as soon as the CURRENT slot's pad has a
+ * held bit. In a kbpad exchange the current slot is 0 = the real gamepad of the second human, who HOLDS the Genesis button (LB / LT: raw 0x500): the mode is dropped in every frame, the keyboard fill (0x88CB10)
+ * returns at once (`cap kbx` diag: mode 0, slot 1 held 0 while 71 mouse delta frames were counted) and the first human's keyboard AND mouse are dead for as long as the other human holds a button.
+ * Forcing the mode on for the whole frame (tried: a hook on FUN_00888FD0 and a put-back of the mode) ended the exchange after 1.6 s, because the second human's own pad is built in the keyboard mode then.
+ * So the mode is on ONLY for the fill and for the keyboard slot's PadData builder (slot 1 in the exchange), and stays what the stock function left (0) for everything else. `cap kbx scheme 0|1` (default 1). */
 static void FC __attribute__((force_align_arg_pointer)) hook_kb(unsigned self)
 {
     int kx = kbx_on && kbx_req;
@@ -1758,7 +1952,27 @@ static void FC __attribute__((force_align_arg_pointer)) hook_kb(unsigned self)
         InterlockedIncrement(&kbx_n);
     }
     /* the trampoline itself: hook_install writes it before the jump goes live (a pointer set after hook_install returned could still be NULL in the first call) */
+    unsigned kmode = 0;
+    if (kx && kbx_scheme_fix) {   /* rel028c: the fill only runs in the keyboard mode, which the second human's held button dropped this frame */
+        kmode = *(volatile unsigned *)(self + KB1_MODE_OFF);
+        if (!kmode) {
+            *(volatile unsigned *)(self + KB1_MODE_OFF) = 1;
+            InterlockedIncrement(&kbxd_modefix);
+        }
+    }
     kb1_call((kb1_fn)hk_kb.tramp, (uintptr_t)self, mask, &kb_st);
+    if (kx && kbx_scheme_fix && !kmode)
+        *(volatile unsigned *)(self + KB1_MODE_OFF) = 0;
+    if (kx) {   /* rel028c LAB (item C): what the keyboard fill left in the two raw blocks (+0x198 + 0x2CC * slot: held bits, +0x18 RX, +0x1C RY) and the mouse's deltas of this frame */
+        unsigned mo = *(volatile unsigned *)0x11E057Cu;
+        for (int k = 0; k < 2; k++) {
+            unsigned b = self + 0x198 + 0x2CC * (unsigned)k, held = *(volatile unsigned *)b;
+            if (held) kbxd_held[k]++, kbxd_last_held[k] = held;
+            if (*(volatile int *)(b + 0x18) || *(volatile int *)(b + 0x1C)) kbxd_analog[k]++, kbxd_last_rx[k] = *(volatile int *)(b + 0x18), kbxd_last_ry[k] = *(volatile int *)(b + 0x1C);
+        }
+        if (mo && (*(volatile int *)(mo + 0x2C) || *(volatile int *)(mo + 0x30))) kbxd_mouse++;
+        kbxd_cur = *(volatile unsigned *)(self + KB1_CUR_OFF), kbxd_mode = *(volatile unsigned *)(self + KB1_MODE_OFF);
+    }
     if (kx && locked)
         *(volatile unsigned *)(self + KB1_CUR_OFF) = old_cur;
     if (locked)
@@ -1860,6 +2074,10 @@ static unsigned FC hook_oget(unsigned self)
             return (unsigned)s;
         }
     }
+    if (ia_sw_owner && !blocked && ia_wbox_p2 && self == ia_wbox_p2) {
+        InterlockedIncrement(&ia_n_own_get);
+        return (unsigned)capture_own_effective();
+    }
     return ((unsigned (FC *)(unsigned))hk_ogt.tramp)(self);
 }
 static void FC hook_oset(unsigned self, unsigned dummy, unsigned slot)
@@ -1917,7 +2135,7 @@ static void hold_pass(int i, capu_t *c, DWORD now)
 {
     unsigned mgr = rd32(c->unit + 0xE80);
     int idx = mgr && rd32(mgr + 0x14) ? (int)rd32(mgr + 0x3C) : -1;
-    int story = th_t0[i] != 0, play = split_is_active() && !blocked;
+    int story = th_t0[i] != 0, play = split_is_active() && !blocked && !capture_wbox_p2() && !ia_wbox_event_active(c);
     if (!ck_hold_state(idx) || !story) {
         hold_since[i] = 0;
         return;
@@ -1952,7 +2170,7 @@ static void lock_pass(int i, capu_t *c, DWORD now)
 {
     static const unsigned char pro[10] = {0x53, 0x56, 0x8B, 0xF1, 0x8B, 0x9E, 0x1C, 0x0E, 0x00, 0x00};
     unsigned e = rd32(c->unit + 0xE1C);
-    if (!ck_unlock_wanted(unlock_on, e, rd32(c->unit + 0xE2C), capture_own_effective(), rd32(c->unit + 0xE30), split_is_active() && !blocked, unlock_t[i] ? now - unlock_t[i] : 100000u))
+    if (!ck_unlock_wanted(unlock_on, e, rd32(c->unit + 0xE2C), capture_own_effective(), rd32(c->unit + 0xE30), split_is_active() && !blocked && !capture_wbox_p2() && !ia_wbox_event_active(c), unlock_t[i] ? now - unlock_t[i] : 100000u))
         return;
     unlock_t[i] = now | 1;
     if (unlock_ok < 0) {
@@ -2494,12 +2712,14 @@ void capture_frame(void)
          * keyboard mode (sGamePad+0x874 = 1). If that moment passed with the wrong slot current (the leak above), the kind stays 6 and the pad of that slot is ignored forever
          * (the aim trigger read the keyboard map). A pad slot that shows input while its PadData says keyboard gets the keyboard mode back so the game's own transition runs again. */
         static DWORD last_fix;
-        for (int s = 0; g && s < 2; s++)
-            if (rd32(g + 0x638 + 0x90 * (unsigned)s) == 6 && rd32(g + 0x198 + 0x2CC * (unsigned)s) != 0 && rd32(g + 0x874) == 0 && GetTickCount() - last_fix > 500) {
+        for (int s = 0; g && s < 2; s++) {
+            int kb_slot = testmode_pad_kbpad_get() && ((kbx_on && kbx_req) ? (s == 1) : (s == 0));
+            if (!kb_slot && rd32(g + 0x638 + 0x90 * (unsigned)s) == 6 && rd32(g + 0x198 + 0x2CC * (unsigned)s) != 0 && rd32(g + 0x874) == 0 && GetTickCount() - last_fix > 500) {
                 wr32(g + 0x874, 1);
                 last_fix = GetTickCount();
                 r1_log("capture: pad slot %d has input but PadData says keyboard: keyboard mode set so the game switches the device kind", s);
             }
+        }
     }
     cam_follow();
     for (int i = 0; i < MAXCAP; i++)
@@ -2803,8 +3023,11 @@ void capture_cmd(const char *arg, char *out, int size)
         snprintf(out, size, "padcurve %s: %ld builds of pad slot 1 with the keyboard mode cleared; second human on a real pad %d", padcurve_on ? "on" : "OFF (stock)", (long)padcurve_n, pad1_is_real_human());
     } else if (!strcmp(sub, "kbx")) {   /* kbx [0|1 | test 0|1]: rel027z, the keyboard routing of a kbpad exchange (default on; `test` forces the exchange state without one: LAB) */
         if (!strcmp(a, "test")) kbx_req = atoi(b) != 0;
+        else if (!strcmp(a, "scheme")) kbx_scheme_fix = atoi(b) != 0;   /* rel028c: cap kbx scheme 0|1 (item C) */
         else if (a[0]) kbx_on = atoi(a) != 0;
-        snprintf(out, size, "kbx %s: kbpad exchange routing %s now, hook passes with it %ld", kbx_on ? "on" : "OFF (stock)", kbx_req ? "ACTIVE" : "idle", (long)kbx_n);
+        snprintf(out, size, "kbx %s: kbpad exchange routing %s now, hook passes with it %ld | after the keyboard fill: slot0 held %u (last %08x) analog %u (last %d,%d), slot1 held %u (last %08x) analog %u (last %d,%d), mouse delta frames %u, cur %u mode %u, mode fix %d (kept the keyboard mode %ld times)",
+                 kbx_on ? "on" : "OFF (stock)", kbx_req ? "ACTIVE" : "idle", (long)kbx_n, kbxd_held[0], kbxd_last_held[0], kbxd_analog[0], kbxd_last_rx[0], kbxd_last_ry[0], kbxd_held[1], kbxd_last_held[1], kbxd_analog[1],
+                 kbxd_last_rx[1], kbxd_last_ry[1], kbxd_mouse, kbxd_cur, kbxd_mode, (int)kbx_scheme_fix, (long)kbxd_modefix);
     } else if (!strcmp(sub, "freeammo")) {   /* freeammo 0|1: rel027t B10, the human on a real pad does not keep the story's free-ammo flag (unit+0xF44 bit 5); 0 = stock (lab A/B) */
         if (a[0]) freeammo_fix = atoi(a) != 0;
         snprintf(out, size, "freeammo fix %s: flag cleared %ld times", freeammo_fix ? "on" : "OFF (stock)", (long)freeammo_n);

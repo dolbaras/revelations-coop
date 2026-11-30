@@ -621,6 +621,7 @@ static unsigned TC hook_keyflag(void *self, unsigned code, int value)
 #include "hitx1_game.inc"    /* rev1 live 14: the client's kills die by the game's own death on both PCs (hitx1.h) */
 #include "motion1_game.inc"  /* rev1 live 14: a replica plays its owner's motions (mot1.h) */
 #include "bag1_game.inc"     /* rev1 live 14: a puppet carries and holds its owner's guns (bag1.h) */
+#include "hunk2_game.inc"    /* rel028d: Hunk made in the middle of a section for the story's solo parts (notes/rel028d.md) */
 #include "cut1_game.inc"     /* sync022: movies start together, a skip needs both players (cut1.h); before the hook table (two detours) */
 
 static unsigned TC hook_death87(void *self, void *victim)
@@ -1490,6 +1491,7 @@ static void world_frame(void)
         }
     }
     if (last_want || bound || solo_w.state != S1_W_IDLE || solo_w.back_pending) solo_pass();   /* ep1-solo: the story's switched-off humans and the watch */
+    hk2_pass(GetTickCount());   /* rel028d: Hunk in the story's solo parts (hunk2_game.inc) */
     hunk_local_pass(GetTickCount());   /* hunk1.h: the start gun and the fall-out rescue of a Hunk human, session or not */
     LeaveCriticalSection(&mcs);
 }
@@ -1817,7 +1819,7 @@ static int set_switch(const char *name, const char *v, char *out, int size)
         {"vital", &f_vital, 1},   {"death87", &f_death87, 1}, {"despawn", &f_despawn, 2}, {"yawidx", &f_yawidx, 2}, {"revive", &f_revive, 1}, {"puppethits", &f_puppethits, 1},
         {"story", &f_story, 1},   {"localrun", &f_localrun, 1}, {"rearr", &f_rearr, 1}, {"ewatch", &f_ewatch, 1}, {"watchzone", &f_watchzone, 1}, {"watchstage", &f_watchstage, 1},
         {"watchrep", &f_watchrep, 1}, {"rloc", &f_rloc, 1}, {"watchmap", &f_watchmap, 1}, {"zkeep", &f_zkeep, 1}, {"handover", &f_handover, 1}, {"fallguard", &f_fallguard, 1}, {"fallres", &f_fallres, 1}, {"rguard", &f_rguard, 1},
-        {"hitx", &f_hitx, 1}, {"rdeath", &f_rdeath, 1}, {"deadguard", &f_deadguard, 1}, {"watchcam", &f_watchcam, 1}, {"watchlight", &f_watchlight, 1}, {"motion", &f_motion, 1}, {"bagsync", &f_bagsync, 1}, {"levers", &f_levers, 1}, {"sfobj", &f_sfobj, 1}, {"pmot", &f_pmot, 1}, {"pmtrav", &f_pmtrav, 1}, {"cut", &f_cut, 1}, {"cutskip", &f_cutskip, 1}, {"lids", &f_lids, 1},
+        {"hitx", &f_hitx, 1}, {"rdeath", &f_rdeath, 1}, {"deadguard", &f_deadguard, 1}, {"watchcam", &f_watchcam, 1}, {"watchlight", &f_watchlight, 1}, {"motion", &f_motion, 1}, {"bagsync", &f_bagsync, 1}, {"levers", &f_levers, 1}, {"sfobj", &f_sfobj, 1}, {"pmot", &f_pmot, 1}, {"pmtrav", &f_pmtrav, 1}, {"pmidx", &f_pmidx, 1}, {"cut", &f_cut, 1}, {"cutskip", &f_cutskip, 1}, {"lids", &f_lids, 1},
         {"bagdlc", &f_bagdlc, 1}, {"bagroom", &f_bagroom, 1},
     };
     if (!strcmp(name, "snap") && v[0] >= '0' && v[0] <= '9') {   /* distance in units, 0 = off */
@@ -1878,7 +1880,10 @@ void world_cmd(const char *arg, char *out, int size)
         world_status(out, size);
     } else if (!strcmp(sub, "list")) {
         world_list(out, size);
+    } else if (!strcmp(sub, "hunk")) {   /* LAB / rel028d: Hunk in the solo parts */
+        hk2_cmd(a2, a3, out, size);
     } else if (!strcmp(sub, "plist")) {   /* LAB (Hunk study) */
+
         world_plist(out, size);
     } else if (!strcmp(sub, "pparam")) {   /* LAB (Hunk study) */
         world_pparam(a2, out, size);

@@ -142,6 +142,7 @@ static capture_state_t g_cs;
 static split_state_t g_ss;
 void capture_unbind(int u) { (void)u; rec.unbinds++; }
 void capture_set_own(int s) { rec.own = s; }
+int capture_own_effective(void) { return 0; }
 void capture_bind(int unit, int pad) { if (rec.binds < 8) rec.bind_unit[rec.binds] = unit, rec.bind_pad[rec.binds] = pad; rec.binds++; }
 void capture_get_state(capture_state_t *st) { *st = g_cs; }
 /* rel026: kbpad stubs (menu.c reads the real gamepads through the keyboard + gamepad mapping) */
@@ -760,9 +761,9 @@ int main(void)
                 lk_stop(hk);
                 for (int i = 0; i < 60; i++) net1_frame(), frames(1), Sleep(2);
                 menu_cmd("net", st, sizeof st);
-                if (variant == 0) CHECK(strstr(st, "strip 13 ") && strstr(st, "quit at +0 ms"));
-                else CHECK(strstr(st, "strip 14 ") && !strstr(st, "quit at +0 ms"));
-                if (!strstr(st, variant ? "strip 14 " : "strip 13 ")) printf("  (menu net, variant %d: %s)\n", variant, st);
+                if (variant == 0) CHECK(strstr(st, "strip 14 ") && strstr(st, "quit at +0 ms"));
+                else CHECK(strstr(st, "strip 15 ") && !strstr(st, "quit at +0 ms"));
+                if (!strstr(st, variant ? "strip 15 " : "strip 14 ")) printf("  (menu net, variant %d: %s)\n", variant, st);
                 menu_present(NULL);
                 if (variant == 0) CHECK(g_drawn.kind == OV_STRIP && strstr(g_drawn.hint, "Campaign complete! The co-op session has ended") && g_drawn.strip_kind == L1S_INFO);
                 else CHECK(g_drawn.kind == OV_STRIP && strstr(g_drawn.hint, "The host has reached the end of the campaign.") && strstr(g_drawn.hint, "Returning to the title screen") && g_drawn.strip_kind == L1S_WARN);
@@ -777,10 +778,10 @@ int main(void)
             g_t_ep1 = GetTickCount() | 1, g_t_ep1_local = 1, g_t_ep1_closed = GetTickCount() | 1;
             frames(2);
             menu_cmd("net", st, sizeof st);
-            CHECK(strstr(st, "strip 13 ") != NULL);
+            CHECK(strstr(st, "strip 14 ") != NULL);
             /* allep1: the strip of an end of co-op by its kind (the campaign over, the solo part, not a section); and the host's solo / non-section block */
             {
-                static const struct { int kind, strip; const char *text; } sc[] = {{1, 13, "complete! The co-op session has ended"}, {3, 15, "not a story section"}};
+                static const struct { int kind, strip; const char *text; } sc[] = {{1, 14, "complete! The co-op session has ended"}, {3, 16, "not a story section"}};
                 for (unsigned i = 0; i < 2; i++) {
                     g_t_endkind = sc[i].kind;
                     Sleep(20);
@@ -799,7 +800,7 @@ int main(void)
                 g_t_secblock = GetTickCount() | 1, g_t_secblock_solo = 0;
                 frames(2);
                 menu_cmd("net", st, sizeof st);
-                CHECK(strstr(st, "strip 15 ") != NULL);
+                CHECK(strstr(st, "strip 16 ") != NULL);
                 g_t_secblock = 0, g_t_secblock_solo = 0;
                 frames(2);
             }
@@ -856,8 +857,8 @@ int main(void)
                 lk_stop(gk);
                 for (int i = 0; i < 100; i++) net1_frame(), frames(1), Sleep(2);
                 menu_cmd("net", st, sizeof st);
-                CHECK(strstr(st, "strip 13 ") && !strstr(st, "strip 3 "));
-                if (!strstr(st, "strip 13 ")) printf("  (menu net, host: %s)\n", st);
+                CHECK(strstr(st, "strip 14 ") && !strstr(st, "strip 3 "));
+                if (!strstr(st, "strip 14 ")) printf("  (menu net, host: %s)\n", st);
                 fake_level(0);
                 st0 = 4;
                 memcpy(main_page + 0x3FC, &st0, 4);
