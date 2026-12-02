@@ -520,7 +520,9 @@ static volatile int g_hk_lvl;   /* a level (not the title) has been seen since t
 static void sect_start(uint32_t area)
 {
     g_spec_sect = lab_sec_spectate(area);
-    int a = hk_step(&g_hk, hunk_mode(), area);
+    world_p2carry_section(area);   /* rel029a item 6: the second human's resources across sections */
+    world_hunk_section(hunk_split ? area : 0);   /* rel029a: an offline split game plays the Guest Cabin with the real Parker (Hunk only for the solo part, hunk2_game.inc) */
+    int a = hk_step(&g_hk, hunk_mode(), hunk_split && area == 0x91020200u ? 0u : area);
     if (a == HK_SET) world_player_class(HK_SLOT, HK_CLASS_HUNK), g_hk_lvl = 0;
     else if (a == HK_CLEAR) world_player_class(HK_SLOT, 0);
     if (a != HK_KEEP) r1_log("hunk: section %08x: %s the persisted Hunk class in slot 1", area, a == HK_SET ? "writing" : "taking away");

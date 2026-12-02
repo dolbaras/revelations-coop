@@ -131,6 +131,7 @@ typedef struct {
         uint32_t stalls, losts, resumes;
         uint32_t tp_total, tp_resume, tp_flag, tp_jump, tp_hard, tp_soft, soft_ticks;
         uint32_t corr_samples; float err_sum, err_max;
+        uint32_t pad_heading;   /* rel029a: pad-frame records whose right stick was replaced by the heading loop's command */
         uint32_t world_recs, world_nocam;   /* fix024: world-frame records pushed, of them without a camera (move dropped) */
     } st;
 } p1_rx;
@@ -206,8 +207,16 @@ typedef struct {
 #define P1_HEAD_MAX 24000
 #define P1_HEAD_SLOPE 400.0f
 #define P1_HEAD_DEAD 3.0f   /* degrees of error that are left alone */
+/* rel029a (item 10): the same loop for a GAMEPAD sender. The replay of his right stick turns the puppet by a different angle than his own human turned (live: 58.6 degrees against 109 for the same
+ * padhold), and a heading written by a script (door, teleport) is never replayed at all: while the sender's right stick is neutral the loop's command takes its place, with a wider dead band so that
+ * the latency of a turn in progress is not chased. */
+#define P1_HEAD_PAD_DEAD 8.0f
+#define P1_HEAD_SNAP_DEG 45.0f   /* a gamepad puppet this far off for P1_HEAD_SNAP_MS: the heading is written (puppet_game.c) */
+#define P1_HEAD_SNAP_MS 2500
+#define P1_HEAD_PAD_NEUTRAL 7000   /* |rx| below this = the sender does not turn (the engine's dead zone is ~24 % = 7864) */
 float p1_wrap_deg(float d);
 int16_t p1_heading_cmd(float cur_deg, float target_deg, float *err_deg);
+int16_t p1_heading_cmd_dead(float cur_deg, float target_deg, float dead_deg, float *err_deg);
 void p1_rx_face(p1_rx *r, int valid, float yaw_deg);
 int p1_face_from_state(const cp_state *st, float *yaw_deg);   /* 1 = the STATE carries a facing */
 

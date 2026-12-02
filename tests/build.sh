@@ -33,6 +33,11 @@ mkdir -p build
 ./build/test_downed_pose.exe
 "$ZIG" cc -target x86-windows-gnu -O1 -g -Wall -o build/test_downed_pose_x86.exe test_downed_pose.c
 ./build/test_downed_pose_x86.exe
+"$ZIG" cc -target x86-windows-gnu -O1 -g -Wall -Wno-unused-function -o build/test_cmdhide1_x86.exe test_cmdhide1.c
+./build/test_cmdhide1_x86.exe
+# rel029a B-net: the two-person door over the network (d2pn1.h: wire, change detection, freshness, the join rule, two PCs with a lossy line)
+"$ZIG" cc -target x86_64-windows-gnu -O1 -g -Wall -o build/test_d2pn1.exe test_d2pn1.c
+./build/test_d2pn1.exe
 "$ZIG" cc -target x86_64-windows-gnu -O1 -g -Wall -o build/test_padmerge.exe test_padmerge.c
 ./build/test_padmerge.exe
 "$ZIG" cc -target x86_64-windows-gnu -O1 -g -Wall -o build/test_padmap.exe test_padmap.c

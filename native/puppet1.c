@@ -144,6 +144,9 @@ static void push_rec(p1_rx *r, const cp_pad_rec *rec, uint32_t ts)
         else c.lx = 0, c.ly = 0, r->st.world_nocam++;
         r->last_wx = (float)rec->lx, r->last_wz = (float)rec->ly;
         c.rx = r->rot_rx, c.ry = 0;   /* rel028c: a world-frame record has no turn of its own: the heading loop's command */
+    } else if (r->rot_rx && abs((int)c.rx) < P1_HEAD_PAD_NEUTRAL) {   /* rel029a (item 10): a gamepad sender who is not turning now: the loop's command (his own turn is replayed as it was) */
+        c.rx = r->rot_rx;
+        r->st.pad_heading++;
     }
     rec = &c;
     int ok = r->sink.push ? r->sink.push(r->sink.user, rec, seq, ts) : 0;
@@ -466,10 +469,14 @@ float p1_wrap_deg(float d)
 }
 int16_t p1_heading_cmd(float cur_deg, float target_deg, float *err_deg)
 {
+    return p1_heading_cmd_dead(cur_deg, target_deg, P1_HEAD_DEAD, err_deg);
+}
+int16_t p1_heading_cmd_dead(float cur_deg, float target_deg, float dead_deg, float *err_deg)
+{
     float e = p1_wrap_deg(target_deg - cur_deg);
     if (err_deg) *err_deg = e;
     float a = fabsf(e);
-    if (a < P1_HEAD_DEAD) return 0;
+    if (a < dead_deg) return 0;
     float m = (float)P1_HEAD_MIN + (a - P1_HEAD_DEAD) * P1_HEAD_SLOPE;
     if (m > (float)P1_HEAD_MAX) m = (float)P1_HEAD_MAX;
     return (int16_t)(e > 0 ? -(int)m : (int)m);   /* +rx lowers the yaw: a positive error (target above the puppet) needs a negative stick */

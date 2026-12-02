@@ -424,6 +424,7 @@ static void lever_rx(const uint8_t *b, unsigned len);                 /* objsync
 static void pmot_rx(const uint8_t *b, unsigned len);                  /* pmot1_game.inc (sync022 P5-P10) */
 static void cut_rx(const uint8_t *b, unsigned len);                   /* cut1_game.inc (sync022 movies) */
 static void lid_rx(const uint8_t *b, unsigned len);                   /* lid1_game.inc (sync022 W2 / W3) */
+static void d2pn_rx(const uint8_t *b, unsigned len);                  /* d2pnet_game.inc (rel029a B-net) */
 
 static void op_ext(void *u, unsigned sub, const uint8_t *b, unsigned len)
 {
@@ -470,6 +471,10 @@ static void op_ext(void *u, unsigned sub, const uint8_t *b, unsigned len)
     }
     if (sub == CP_W1_CUT) {   /* sync022: the partner's movie READY / skip vote (cut1.h, cut1_game.inc) */
         if (bound) cut_rx(b, len);
+        return;
+    }
+    if (sub == CP_W1_D2P) {   /* rel029a B-net: the partner waits at a two-person door (d2pn1.h, d2pnet_game.inc) */
+        if (bound) d2pn_rx(b, len);
         return;
     }
     if (sub == CP_W1_LID) {   /* sync022: the partner opened / closed a box: its copy here shows the motion (lid1.h, lid1_game.inc) */

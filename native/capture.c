@@ -424,6 +424,7 @@ static volatile LONG ia_n_scans, ia_n_obj_calls, ia_n_central, ia_n_central_othe
 static unsigned ia_last_other_btn, ia_last_own_btn;
 static hk_t hk_act;
 static void (FC *orig_act)(unsigned);
+static void FC ia_probe_act(unsigned self);
 
 static float rdf_(unsigned a)
 {
@@ -497,7 +498,7 @@ static void swap_call_ia(void (FC *fn)(unsigned), unsigned unit, capu_t *c)
         fn(unit);
         return;
     }
-    ia_note(fn == orig_act ? "central action-command update" : fn == orig_think ? "state-machine tick" : fn == orig_v8 ? "phase 8" : fn == orig_v9 ? "phase 9" : "phase 10", fn == orig_act ? 0u : unit, c);
+    ia_note(fn == orig_act || fn == ia_probe_act ? "central action-command update" : fn == orig_think ? "state-machine tick" : fn == orig_v8 ? "phase 8" : fn == orig_v9 ? "phase 9" : "phase 10", fn == orig_act || fn == ia_probe_act ? 0u : unit, c);
     int locked = lock_take();
     note_thread();
     unsigned old = *(volatile unsigned *)(g + 0x870);
@@ -882,33 +883,20 @@ static int ia_cmd_of_other(unsigned cmd, const ia_tab *t)
     }
     return 0;
 }
-/* hides the commands of the context that does NOT run (hide_other = 1: the other human's, 0: everything that is not his); returns the number hidden, undone by ia_unhide(the same arrays) */
-static unsigned ia_hide(unsigned m, const ia_tab *t, int ctx_other, unsigned *nodes, unsigned *prevs)
+/* hides the commands of the context that does NOT run (ctx_other = 1: everything that is not the other human's, 0: the other human's); undone by cmdh_restore.
+ * rel029a (issue #3 crash exe+13070 in 2-1): the node list handling lives in cmdhide1.h (the update sorts the list and commands die in it; see there). */
+#define CH_RD(a) rd32(a)
+#define CH_WR(a, v) wr32((a), (v))
+#define CH_LOG(...) r1_log(__VA_ARGS__)
+#include "cmdhide1.h"
+typedef struct {
+    const ia_tab *t;
+    int ctx_other;
+} ia_hide_ctx;
+static int ia_hide_decide(unsigned cmd, void *p)
 {
-    unsigned n = 0, head = rd32(m + 0x38), end = rd32(m + 0x3C), prev = 0, cur = head;
-    for (unsigned guard = 0; cur && cur != end && guard < 64 && n < IA_HIDE_MAX; guard++) {
-        unsigned cmd = rd32(cur + 0x10), next = rd32(cur + 8);
-        unsigned hide = cmd > 0x10000 && !ia_is_coop_cmd(cmd) && (ctx_other ? !ia_cmd_of_other(cmd, t) : ia_cmd_of_other(cmd, t));
-        if (hide) {
-            nodes[n] = cur, prevs[n] = prev, n++;
-            if (prev)
-                wr32(prev + 8, next);
-            else
-                wr32(m + 0x38, next);
-        } else
-            prev = cur;
-        cur = next;
-    }
-    return n;
-}
-static void ia_unhide(unsigned m, unsigned n, const unsigned *nodes, const unsigned *prevs)
-{
-    for (unsigned k = n; k-- > 0;) {
-        if (prevs[k])
-            wr32(prevs[k] + 8, nodes[k]);
-        else
-            wr32(m + 0x38, nodes[k]);
-    }
+    const ia_hide_ctx *x = (const ia_hide_ctx *)p;
+    return !ia_is_coop_cmd(cmd) && (x->ctx_other ? !ia_cmd_of_other(cmd, x->t) : ia_cmd_of_other(cmd, x->t));
 }
 static int ia_qte_other_active(void)
 {
@@ -964,18 +952,51 @@ static int ia_wbox_event_active(capu_t *c)
     return 0;
 }
 
+/* rel029a (Hunk's doors, 1-3): the manager update 0x412600 first walks sPlayer's list 0 and gives up for the whole frame when one unit is neither skipped nor running (the loop at 0x412658); this
+ * LAB probe (`cap ia mgrdiag 1`) replays the loop's tests inside the other human's context and logs the first unit that would make it give up. */
+static volatile int ia_mgrdiag;
+static volatile LONG ia_n_mgrdiag;
+typedef unsigned char (TC *ia_bfn)(unsigned);
+typedef unsigned (TC *ia_ofn)(unsigned);
+typedef unsigned char (TC *ia_vfn)(unsigned, unsigned);
+static void FC ia_probe_act(unsigned self)
+{
+    unsigned pl = rd32(0x1169394u);
+    if (pl > 0x10000u && InterlockedIncrement(&ia_n_mgrdiag) <= 12) {
+        unsigned n = rd32(pl + 0x30u), e = rd32(pl + 0x34u);
+        for (int k = 0; n > 0x10000u && n != e && k < 8; k++, n = rd32(n + 8u)) {
+            unsigned u = rd32(n + 0x10u), c = rd32(u + 0xCu), e1c = rd32(u + 0xE1Cu), f3c = rd32(u + 0xF3Cu);
+            int is_ai = ((ia_bfn)(uintptr_t)0x6A7C20u)(u) != 0, is_other = ((ia_bfn)(uintptr_t)0x6B3350u)(u) != 0;
+            int run = !(f3c & 2u) && (c & 7u) == 2u && (c & 0x400u);
+            int bad = (e1c & 1u) || (e1c >> 31);
+            unsigned v = 2;
+            if (!is_ai && !is_other && !run && !bad) {
+                unsigned ob = ((ia_ofn)(uintptr_t)0x78EEA0u)(rd32(0x1169110u));
+                v = ob > 0x10000u ? ((ia_vfn)(uintptr_t)rd32(rd32(ob) + 0x24u))(ob, 0xD) : 9u;
+            }
+            r1_log("interact: manager probe #%ld unit %08x slot %u kind %u: ai %d other %d run %d E1C %08x C %08x F3C %08x%s%s", (long)ia_n_mgrdiag, u, rd32(u + 0xE2Cu), rd32(u + 0xE30u), is_ai, is_other, run,
+                   e1c, c, f3c, bad ? " [E1C bit 0/31: gives up]" : "", v == 0 ? " [vf(0xd) false: gives up]" : v == 2 ? "" : " [vf(0xd) true]");
+        }
+    }
+    orig_act(self);
+}
+
 static void ia_act_call(unsigned self, capu_t *c, const ia_tab *t)
 {
-    unsigned nodes[IA_HIDE_MAX], prevs[IA_HIDE_MAX], n = 0;
+    cmdh_rec hid[IA_HIDE_MAX];
+    unsigned n = 0;
     int on = ia_sw_own && ia_live && t && (t->n || ia_story_other_any() || ia_unit_other_any() || ia_coop_other_near) && self == rd32(0x1169390u);
     if (on)
-        n = ia_hide(self, t, c != NULL, nodes, prevs);
+        {
+            ia_hide_ctx hx = {t, c != NULL};
+            n = cmdh_hide(self, ia_hide_decide, &hx, hid, IA_HIDE_MAX);
+        }
     if (c)
-        swap_call_ia(orig_act, self, c);
+        swap_call_ia(ia_mgrdiag ? ia_probe_act : orig_act, self, c);
     else
         orig_act(self);
     if (on) {
-        ia_unhide(self, n, nodes, prevs);
+        cmdh_restore(self, n, hid);
         if (n) {
             InterlockedAdd(&ia_n_hidden, (LONG)n);
             if (InterlockedIncrement(&ia_n_hide_pass) <= 6)
@@ -1684,6 +1705,152 @@ static void ia_diag_tick(const ia_tab *t, unsigned ub)
 }
 
 /* the table pass, once per logic pass (game thread): the objects (sArrange+0xBC, class 0x8006xxxx) and items (+0xA8, 0x8004xxxx) within IA_KEEP of the other human, and who is nearest */
+/* rel029a (issue #3, 2-1 two-person action): a uDoor2pBase object (the cave shutter, the fence gate ...) has ONE press path in the stock offline game: the own human's A (door+0xF40 = 2, read in phase 1 by
+ * the closed state's update 0x6317A0, which takes the OWN unit) puts him into cDoor2pBaseWaitState_PL and the door goes to phase 2; the partner is then an AI that the door walks to its spot and puts into
+ * the same wait state itself (6a7c20 = kind 2), a HUMAN partner skips that (phase 2 -> 4) and the door waits for his wait state for ever (FF1 / +0x1000 never set: the partner's wait state writes its slot
+ * data into the door every frame, 0x635E50). In the split screen the second human's press was never read by the door in phase 2 (no prompt is registered after the first press) and in phase 1 it was
+ * attributed to the first human (the tick runs in his context). The assist: (1) a human who presses A in reach of a door that has exactly ONE human waiting is put into the wait state by the engine's own
+ * request (ChangeState 0x49C950(DTI 0x1175FA4 cDoor2pBaseWaitState_PL, door serial, Door2pBasePlayer_NetParam {vt 0x103792C, serial, side, flag}) on HIS state manager: the call the closed state's
+ * update makes for the human that pressed, variant without the phase change); (2) the second human's press on an idle door sets door+0xF40 = 2 (the first human, who must be in reach too, is then the
+ * starter by the stock path) and joins on the next scans. Both humans must press, both must be in reach (the two-person action is kept). `cap ia d2p 0|1` switch (LAB), default 1. */
+#define D2P_REACH 420.0f
+#define D2P_WAIT_DTI 0x1175FA4u
+#define D2P_WAIT_VT 0x1037950u
+#define D2P_NP_VT 0x103792Cu
+typedef unsigned (TC *d2p_chg_fn)(unsigned mgr, unsigned dti, unsigned serial, void *param);
+static volatile int ia_sw_d2p = 1;
+static unsigned d2p_prev[2];
+static unsigned d2p_pend_door[2];
+static DWORD d2p_pend_t[2];
+static volatile LONG ia_n_d2p_join, ia_n_d2p_start;
+static unsigned d2p_lower_vt(unsigned unit)
+{
+    unsigned m = rd32(unit + 0xE80u), st = m > 0x10000u ? rd32(m + 0x14u) : 0u;
+    return st > 0x10000u ? rd32(st) : 0u;
+}
+static int d2p_join(unsigned door, unsigned st, int j, unsigned ju)
+{
+    unsigned mgr = rd32(ju + 0xE80u);
+    if (mgr < 0x10000u || d2p_lower_vt(ju) == D2P_WAIT_VT)
+        return 0;
+    unsigned char sd = 0, fl = 0;
+    r1_safe_read((void *)(st + 0x18u), &sd, 1);
+    r1_safe_read((void *)(door + 0xFB3u), &fl, 1);
+    unsigned par[8] = {D2P_NP_VT, rd32(door + 0xE2Cu), 0, 0, 0, 0, 0, 0};
+    ((unsigned char *)par)[8] = sd;   /* both humans' side bytes must be EQUAL for the door's both-ready test (door+0xFF2 == +0xFF3; live 2026-12-01: !sd = stuck, sd = opens) */
+    ((unsigned char *)par)[9] = fl;
+    unsigned r = ((d2p_chg_fn)(uintptr_t)0x49C950u)(mgr, D2P_WAIT_DTI, rd32(door + 0xE2Cu), par);
+    if (InterlockedIncrement(&ia_n_d2p_join) <= 8)
+        r1_log("interact: two-person door %08x: the human of slot %d (unit %08x) joins the human that waits: put into the wait state (side %u, flag %u): request %u", door, j, ju, (unsigned)sd, (unsigned)fl, r & 0xFF);
+    return 1;
+}
+static void ia_door2p_assist(unsigned sa)
+{
+    unsigned hu[2], btn[2], edge[2];
+    capu_t *hc[2];
+    int own = capture_own_effective();
+    if (!ia_sw_d2p || !sa)
+        return;
+    for (int s = 0; s < 2; s++) {
+        hu[s] = unit_by_slot((unsigned)s);
+        hc[s] = hu[s] ? cap_find(hu[s]) : NULL;
+        btn[s] = hc[s] ? pad_buttons(hc[s]->pad) : 0u;
+        edge[s] = (btn[s] & 0x1000u) && !(d2p_prev[s] & 0x1000u);
+        d2p_prev[s] = btn[s];
+    }
+    if (!hu[0] || !hu[1] || !hc[0] || !hc[1])
+        return;
+    unsigned cnt = rd32(sa + 0xBCu + 4), arr = rd32(sa + 0xBCu + 0x10);
+    if (cnt > 2000u || !arr)
+        return;
+    DWORD now = GetTickCount();
+    for (unsigned i = 0; i < cnt; i++) {
+        unsigned e = rd32(arr + 4 * i), u = e ? rd32(e + 4) : 0u;
+        if (u < 0x10000u || !ia_is_door2p_vt(rd32(u)))
+            continue;
+        float x = rdf_(u + 0x40), y = rdf_(u + 0x44), z = rdf_(u + 0x48);
+        int near_[2];
+        for (int s = 0; s < 2; s++) {
+            float dx = rdf_(hu[s] + 0x40) - x, dz = rdf_(hu[s] + 0x48) - z;
+            near_[s] = dx * dx + dz * dz <= D2P_REACH * D2P_REACH && fabsf(rdf_(hu[s] + 0x44) - y) <= IA_DY;
+        }
+        unsigned mgr = rd32(u + 0xE80u), st = mgr > 0x10000u ? rd32(mgr + 0x14u) : 0u, run = st > 0x10000u ? rd32(st + 4) : 0u;
+        if (run < 0x10000u)
+            continue;
+        unsigned ph = rd32(run + 0x14u);
+        unsigned char w0 = 0, w1 = 0;
+        r1_safe_read((void *)(u + 0xFF0u), &w0, 1);
+        r1_safe_read((void *)(u + 0xFF1u), &w1, 1);
+        for (int j = 0; j < 2; j++) {
+            int waiting = j == 0 ? w0 != 0 : w1 != 0, other_waiting = j == 0 ? w1 != 0 : w0 != 0;
+            int pend = d2p_pend_door[j] == u && d2p_pend_t[j] && (DWORD)(now - d2p_pend_t[j]) < 2500u;
+            if (ph >= 2u && ph <= 4u && !waiting && other_waiting && near_[j] && (edge[j] || pend)) {
+                if (d2p_join(u, st, j, hu[j]))
+                    d2p_pend_door[j] = 0, d2p_pend_t[j] = 0;
+            } else if (ph < 2u && !w0 && !w1 && j != own && edge[j] && near_[j] && near_[1 - j] && rd32(u + 0xF40u) == 0u) {
+                wr32(u + 0xF40u, 2u);   /* the starter by the stock path: the own human (in reach too) */
+                d2p_pend_door[j] = u, d2p_pend_t[j] = now | 1u;
+                if (InterlockedIncrement(&ia_n_d2p_start) <= 8)
+                    r1_log("interact: two-person door %08x: the second human pressed first: the own human starts it (door+0xF40 = 2), the second human joins next", u);
+            }
+        }
+    }
+}
+
+/* rel029a (B-net, d2pnet_game.inc / d2pn1.h): the network bridge of the two-person door uses these three: is it a uDoor2pBase, its phase / per-slot wait bytes / side + flag bytes,
+ * and the engine's own request that puts the human of a slot (the partner's puppet here) into the door's wait state. */
+int capture_is_door2p(unsigned unit) { return unit > 0x10000u && ia_is_door2p_vt(rd32(unit)); }
+int capture_d2p_info(unsigned door, unsigned *phase, int *w0, int *w1, unsigned *side, unsigned *flag)
+{
+    if (!capture_is_door2p(door))
+        return 0;
+    unsigned mgr = rd32(door + 0xE80u), st = mgr > 0x10000u ? rd32(mgr + 0x14u) : 0u, run = st > 0x10000u ? rd32(st + 4) : 0u;
+    if (run < 0x10000u)
+        return 0;
+    unsigned char a = 0, b = 0, sd = 0, fl = 0;
+    r1_safe_read((void *)(door + 0xFF0u), &a, 1);
+    r1_safe_read((void *)(door + 0xFF1u), &b, 1);
+    r1_safe_read((void *)(st + 0x18u), &sd, 1);
+    r1_safe_read((void *)(door + 0xFB3u), &fl, 1);
+    *phase = rd32(run + 0x14u), *w0 = a != 0, *w1 = b != 0, *side = sd, *flag = fl;
+    return 1;
+}
+int capture_d2p_join(unsigned door, int slot)
+{
+    unsigned unit = unit_by_slot((unsigned)slot);
+    if (!capture_is_door2p(door) || !unit || slot < 0 || slot > 1)
+        return 0;
+    unsigned mgr = rd32(door + 0xE80u), st = mgr > 0x10000u ? rd32(mgr + 0x14u) : 0u;
+    if (st < 0x10000u)
+        return 0;
+    return d2p_join(door, st, slot, unit);
+}
+/* LAB (rel029a, B-net): `cap ia d2plist` = every uDoor2pBase object in the list: phase, the per-slot wait data and both humans' lower state (works in a network session too) */
+static void d2p_list(char *out, int size)
+{
+    unsigned sa = rd32(0x11695C4u), cnt = sa ? rd32(sa + 0xBCu + 4) : 0, arr = sa ? rd32(sa + 0xBCu + 0x10) : 0, hu[2] = {unit_by_slot(0), unit_by_slot(1)};
+    int o = snprintf(out, (size_t)size, "own %d | human0 %08x lower %08x (%.0f,%.0f,%.0f) | human1 %08x lower %08x (%.0f,%.0f,%.0f)", capture_own_effective(), hu[0], hu[0] ? d2p_lower_vt(hu[0]) : 0u, (double)rdf_(hu[0] + 0x40),
+                     (double)rdf_(hu[0] + 0x44), (double)rdf_(hu[0] + 0x48), hu[1], hu[1] ? d2p_lower_vt(hu[1]) : 0u, (double)rdf_(hu[1] + 0x40), (double)rdf_(hu[1] + 0x44), (double)rdf_(hu[1] + 0x48));
+    if (cnt > 2000u || !arr)
+        return;
+    for (unsigned i = 0; i < cnt && o < size - 400; i++) {
+        unsigned e = rd32(arr + 4 * i), u = e ? rd32(e + 4) : 0u;
+        if (u < 0x10000u || !ia_is_door2p_vt(rd32(u)))
+            continue;
+        unsigned mgr = rd32(u + 0xE80u), st = mgr > 0x10000u ? rd32(mgr + 0x14u) : 0u, run = st > 0x10000u ? rd32(st + 4) : 0u;
+        unsigned char f[4] = {0, 0, 0, 0}, b3 = 0;
+        for (int k = 0; k < 4; k++)
+            r1_safe_read((void *)(u + 0xFF0u + (unsigned)k), &f[k], 1);
+        r1_safe_read((void *)(u + 0xFB3u), &b3, 1);
+        char cn[64] = "?";
+        classes_object_name(u, cn, sizeof cn);
+        float d0 = hu[0] ? hypotf(rdf_(hu[0] + 0x40) - rdf_(u + 0x40), rdf_(hu[0] + 0x48) - rdf_(u + 0x48)) : -1.0f, d1 = hu[1] ? hypotf(rdf_(hu[1] + 0x40) - rdf_(u + 0x40), rdf_(hu[1] + 0x48) - rdf_(u + 0x48)) : -1.0f;
+        o += snprintf(out + o, (size_t)(size - o), "\ndoor %08x %s (%.0f,%.0f,%.0f) serial %u state %08x phase %u FF0-3 %u %u %u %u FB3 %u FFC %08x F40 %u F30 %08x | dist %.0f / %.0f | state+18 %u", u, cn, (double)rdf_(u + 0x40),
+                      (double)rdf_(u + 0x44), (double)rdf_(u + 0x48), rd32(u + 0xE2Cu), st ? rd32(st) : 0u, run > 0x10000u ? rd32(run + 0x14u) : 99u, f[0], f[1], f[2], f[3], b3, rd32(u + 0xFFCu), rd32(u + 0xF40u),
+                      rd32(u + 0xF30u), (double)d0, (double)d1, st ? rd32(st + 0x18u) & 0xFFu : 0u);
+    }
+}
+
 static void ia_scan(void)
 {
     DWORD now = GetTickCount();
@@ -1774,6 +1941,8 @@ static void ia_scan(void)
         ia_watchdog(&ia_tabs[nxt], now);
     if (ia_diag && b_ok)
         ia_diag_tick(&ia_tabs[nxt], ub);
+    if (b_ok)
+        ia_door2p_assist(sa);
     InterlockedIncrement(&ia_n_scans);
     if ((LONG)ia_tabs[nxt].n > ia_max_objs)
         ia_max_objs = (LONG)ia_tabs[nxt].n;
@@ -2802,6 +2971,24 @@ void capture_unbind(int unit_slot)
     /* the captured units are given back by apply() on the game thread */
 }
 
+/* rel029a (Hunk's doors in 1-3): the story's partner that gives up slot field 1 to Hunk was taken over (kind 1, control type 1) and stayed so: a switched-off human unit that is neither the "other
+ * player" nor running makes the action-command manager (0x412600) give up for the whole frame whenever Hunk's pad is the one being read, so Hunk's A never reached a door. Giving the unit back
+ * (kind / control type / upper mode as the game had them) makes it an AI partner again, which the manager's player loop skips (the same state as Parker in 2-2). Called on the game thread. */
+int capture_release_unit(unsigned unit)
+{
+    int n = 0;
+    if (swap_cs_ready)
+        EnterCriticalSection(&swap_cs);
+    capu_t *c = cap_find(unit);
+    if (c && c->active) {
+        cap_release(c);
+        n = 1;
+    }
+    if (swap_cs_ready)
+        LeaveCriticalSection(&swap_cs);
+    return n;
+}
+
 void capture_set_own(int unit_slot)
 {
     if (unit_slot < 0) {
@@ -3138,6 +3325,10 @@ void capture_cmd(const char *arg, char *out, int size)
             ia_ucmd(out, size, (unsigned)atoi(b));
             return;
         }
+        if (!strcmp(a, "d2plist")) {
+            d2p_list(out, size);
+            return;
+        }
         if (!strcmp(a, "objs")) {   /* LAB: the world objects / items with class, position, ownership and state */
             ia_list_objs(out, size, b);
             return;
@@ -3146,6 +3337,12 @@ void capture_cmd(const char *arg, char *out, int size)
             ia_sw_obj = atoi(b) != 0;
         else if (!strcmp(a, "own") && b[0])   /* LAB (fix026i): command ownership of the central update (0 = the old behaviour: every command reacts to the pad of the running context) */
             ia_sw_own = atoi(b) != 0;
+        else if (!strcmp(a, "d2p") && b[0])   /* LAB (rel029a): two-person door assist (the second human joins / starts) on / off */
+            ia_sw_d2p = atoi(b) != 0;
+        else if (!strcmp(a, "mgrdiag") && b[0]) {   /* LAB (rel029a): `cap ia mgrdiag 1` = replay the action manager's player-list tests in the other human's context (first 12 passes) */
+            ia_n_mgrdiag = 0;
+            ia_mgrdiag = atoi(b) != 0;
+        }
         else if (!strcmp(a, "sprprobe") && b[0]) {
             if (atoi(b))
                 ia_probe_install();

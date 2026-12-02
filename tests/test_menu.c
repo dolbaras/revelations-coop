@@ -242,6 +242,32 @@ static unsigned char *mk_page(unsigned type, unsigned count, unsigned id0, unsig
     return p;
 }
 
+/* 0.2.9: a Campaign page of any size (1 .. 5 stock rows: New Game alone without a save, Continue / Load Game / New Game, + New Game+ / Select outfit after a clear); rows placed 25 units apart from y 400 */
+static unsigned char *mk_pagen(unsigned count, const unsigned *ids)
+{
+    unsigned char *p = calloc(1, 0xC00);
+    unsigned one = 1;
+    memcpy(p + 0x410, &count, 4);
+    memcpy(p + 0x3FC, &one, 4);
+    for (unsigned i = 0; i < count; i++) memcpy(p + 0x41C + 4 * i, &ids[i], 4);
+    for (int i = 0; i < 7; i++) {
+        unsigned char *nd = calloc(1, 0x100);
+        float x = (unsigned)i < count ? 600.0f : 0.0f, y = (unsigned)i < count ? 400.0f + 25.0f * (float)i : 0.0f;
+        memcpy(nd + 0x40, &x, 4), memcpy(nd + 0x44, &y, 4), memcpy(nd + 0xA0, &x, 4), memcpy(nd + 0xA4, &y, 4);
+        unsigned np = (unsigned)(size_t)nd;
+        memcpy(p + 0xA64 + 8 * i, &np, 4);
+    }
+    return p;
+}
+static float node_y(unsigned char *page, unsigned i)
+{
+    unsigned np;
+    float y;
+    memcpy(&np, page + 0xA64 + 8 * i, 4);
+    memcpy(&y, (unsigned char *)(size_t)np + 0x44, 4);
+    return y;
+}
+
 int main(void)
 {
     char ini[MAX_PATH], tmp[MAX_PATH];
@@ -396,7 +422,7 @@ int main(void)
     status(st, sizeof st);
     CHECK(strstr(st, "lobby closed"));
 
-    /* ---- the native row: the main page (type 0, three rows with the label ids 8 / 9 / 10) gets a fourth row from the dead "menu_gamestart" message; its decide opens the lobby */
+    /* ---- the native row (0.2.9: on the CAMPAIGN page, type 0 with the label ids 18 / 19 / 16, no longer on the main page 8 / 9 / 10): a fourth row from the dead "menu_gamestart" message; its decide opens the lobby */
     {
         static const char invalid[] = "Invalid Message";
         unsigned *tab = calloc(46, 4), *res = calloc(0x100 / 4, 4), *sg = calloc(0x800 / 4, 4);
@@ -406,12 +432,12 @@ int main(void)
         sg[(0x108 + 4 * 6) / 4] = (unsigned)(size_t)res;
         g_sgui_ptr = (unsigned)(size_t)sg;
         menu_test_set_native((unsigned)(size_t)&g_sgui_ptr, fake_additem);
-        unsigned char *other = mk_page(0, 3, 18, 19, 16);      /* the Campaign page: three rows of another kind */
+        unsigned char *other = mk_page(0, 3, 8, 9, 10);        /* the main page: no row any more (0.2.9) */
         unsigned char *old_obj = g_obj;
         g_obj = other;
         frames(2);
-        CHECK(g_add_calls == 0);                                 /* only the main page gets the row */
-        unsigned char *main_page = mk_page(0, 3, 8, 9, 10);
+        CHECK(g_add_calls == 0);                                 /* only the Campaign page gets the row */
+        unsigned char *main_page = mk_page(0, 3, 18, 19, 16);   /* (named main_page below since the first version of the harness: it is the page with the row) */
         g_obj = main_page;
         frames(2);
         CHECK(g_add_calls == 1);                                 /* once per page object, before the stock update of that frame */
@@ -430,11 +456,39 @@ int main(void)
         }
         frames(5);
         CHECK(g_add_calls == 1);                                 /* not again while the count is four */
+        {   /* 0.2.9: every size of the Campaign page; the row goes below the last stock row with the page's own spacing (30 units alone), the main page and foreign pages get nothing */
+            unsigned char *save_obj = g_obj;
+            static const unsigned ids1[] = {16}, ids2[] = {18, 16}, ids_bad[] = {18, 19, 8}, ids_nonew[] = {18, 19}, ids_ok5[] = {18, 19, 16, 17, 20};
+            unsigned a0 = g_add_calls, cnt;
+            (void)ids_ok5;
+            unsigned char *p1 = mk_pagen(1, ids1);
+            g_obj = p1, frames(2);
+            CHECK(g_add_calls == a0 + 1);
+            memcpy(&cnt, p1 + 0x410, 4);
+            CHECK(cnt == 2 && node_y(p1, 1) == 430.0f);              /* alone: 400 + 30 */
+            unsigned char *p2 = mk_pagen(2, ids2);
+            g_obj = p2, frames(2);
+            CHECK(g_add_calls == a0 + 2 && node_y(p2, 2) == 450.0f);  /* 25 below the last (425) */
+            static const unsigned ids5b[] = {18, 19, 16, 17, 20};
+            unsigned char *p5 = mk_pagen(5, ids5b);
+            g_obj = p5, frames(2);
+            memcpy(&cnt, p5 + 0x410, 4);
+            CHECK(g_add_calls == a0 + 3 && cnt == 6 && node_y(p5, 5) == 525.0f);
+            unsigned char *pb = mk_pagen(3, ids_bad);                 /* a page with a foreign label id (the main page's Raid Mode / Options mixed in): nothing */
+            g_obj = pb, frames(2);
+            unsigned char *pn = mk_pagen(2, ids_nonew);               /* no New Game row: not the Campaign page */
+            g_obj = pn, frames(2);
+            unsigned char *p6 = mk_pagen(6, ids_ok5);                 /* six stock rows cannot be a Campaign page */
+            g_obj = p6, frames(2);
+            CHECK(g_add_calls == a0 + 3);
+            g_obj = save_obj;
+            frames(2);
+        }
         {   /* the page is rebuilt (its builder resets the count to three): the row is added again, same object */
             unsigned three = 3;
             memcpy(main_page + 0x410, &three, 4);
             frames(2);
-            CHECK(g_add_calls == 2);
+            CHECK(g_add_calls == 5);   /* (1 + the three pages of the sizes block above + this one) */
             unsigned c4;
             memcpy(&c4, main_page + 0x410, 4);
             CHECK(c4 == 4);
@@ -474,6 +528,14 @@ int main(void)
         cur = 3; memcpy(main_page + 0x408, &cur, 4);
         CHECK(menu_test_act(main_page, 1, 0, fake_act_orig) == 7 && g_act_orig_calls == 2);   /* cancel on row 3: stock */
         CHECK(menu_test_act(other, 0, 0, fake_act_orig) == 7 && g_act_orig_calls == 3);       /* another page: stock */
+        {   /* 0.2.9: the page object that got the row shows other rows now (rebuilt / reused for another page): the cursor on the old row index is a stock decide, the lobby stays shut */
+            unsigned lab99 = 99, lab11 = 11, c3 = 3;
+            memcpy(main_page + 0x41C + 4 * 3, &lab99, 4);
+            memcpy(main_page + 0x408, &c3, 4);
+            CHECK(menu_test_act(main_page, 0, 0, fake_act_orig) == 7 && g_act_orig_calls == 4);
+            memcpy(main_page + 0x41C + 4 * 3, &lab11, 4);   /* (the row's label again) */
+            g_act_orig_calls = 3;
+        }
         status(st, sizeof st);
         CHECK(strstr(st, "lobby closed"));
         menu_cmd("set armed=0", st, sizeof st);
@@ -507,7 +569,7 @@ int main(void)
             jc.name = "Joiny", jc.mod_version = R1_VERSION;
             lk_t *jk = lk_new_cfg(NULL, "sim", 0, &jc);
             char own2[48], err2[160];
-            cur = 0; memcpy(main_page + 0x408, &cur, 4);   /* the cursor on Campaign (row 0, Title message 8) */
+            cur = 0; memcpy(main_page + 0x408, &cur, 4);   /* the cursor on Continue (row 0, Title message 18) */
             int a0 = g_act_orig_calls;
             CHECK(menu_test_act(main_page, 0, 0, fake_act_orig) == 7 && g_act_orig_calls == a0 + 1);   /* no link: the stock Campaign */
             CHECK(net1_start(L1N_HOST, "", 28440, err2, sizeof err2) == 1);
@@ -518,10 +580,30 @@ int main(void)
             menu_present(NULL);
             CHECK(g_drawn.kind == OV_STRIP && !strcmp(g_drawn.hint, "Waiting for the other player to join...  F6 / BACK button: Co-Op Play") && g_drawn.strip_kind == L1S_WARN);
             if (g_drawn.kind != OV_STRIP) printf("  (gate, host alone: drawn kind %d: %s)\n", g_drawn.kind, g_drawn.hint);
+            {   /* 0.2.9: the confirm key on a story row freezes the page and the manager while the gate holds (the game's autosave question and the difficulty page never reach the decide handler) */
+                int o0 = g_orig_calls, m0 = g_mgr_orig_calls;
+                g_keys[VK_RETURN] = 1;
+                frames(3);
+                CHECK(g_orig_calls == o0 && g_mgr_orig_calls == m0);        /* Enter down on Continue (row 0): frozen */
+                g_keys[VK_RETURN] = 0;
+                frames(3);
+                CHECK(g_orig_calls == o0 + 3 && g_mgr_orig_calls == m0 + 3);   /* released: the stock update runs again */
+                unsigned c3 = 3;
+                memcpy(main_page + 0x408, &c3, 4);                         /* the cursor on the Co-Op row: Enter is not held back (its decide opens the lobby) */
+                o0 = g_orig_calls;
+                g_keys[VK_RETURN] = 1;
+                frames(2);
+                CHECK(g_orig_calls == o0 + 2);
+                g_keys[VK_RETURN] = 0;
+                frames(2);
+                unsigned c0 = 0;
+                memcpy(main_page + 0x408, &c0, 4);
+            }
             CHECK(menu_test_act(main_page, 1, 0, fake_act_orig) == 7 && g_act_orig_calls == a0 + 1);   /* Back: stock */
             cur = 1; memcpy(main_page + 0x408, &cur, 4);
-            CHECK(menu_test_act(main_page, 0, 0, fake_act_orig) == 7 && g_act_orig_calls == a0 + 2);   /* another row (Raid Mode): stock */
-            CHECK(menu_test_act(other, 0, 0, fake_act_orig) == 7);   /* another page: stock */
+            CHECK(menu_test_act(main_page, 0, 0, fake_act_orig) == 1 && g_act_orig_calls == a0 + 1);   /* Load Game is a story start too: held */
+            cur = 0; memcpy(other + 0x408, &cur, 4);
+            CHECK(menu_test_act(other, 0, 0, fake_act_orig) == 7 && g_act_orig_calls == a0 + 2);   /* the MAIN page's Campaign row is stock now: the lobby stands inside the Campaign page */
             cur = 0; memcpy(main_page + 0x408, &cur, 4);
             CHECK(lk_start(jk, L1N_JOIN, "sim:28440", 0, own2, sizeof own2, err2, sizeof err2) == 1);
             for (int i = 0; i < 100; i++) net1_frame(), lk_poll(jk), frames(1), Sleep(2);

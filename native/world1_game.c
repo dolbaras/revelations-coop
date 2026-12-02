@@ -1091,6 +1091,8 @@ static void world_doors(char *out, int size, float radius)
 #include "objsync1_game.inc"   /* sync022 W1: a lever the partner pulls moves here too (objsync1.h) */
 #include "pmot1_game.inc"      /* sync022 P5-P10 / P12: the partner's interaction motions on his puppet (pmot1.h) */
 #include "lid1_game.inc"       /* sync022 W2 / W3: the partner's locker door / weapon box lid as a picture (lid1.h) */
+#include "d2pnet_game.inc"     /* rel029a B-net: the two-person door over the network (d2pn1.h) */
+#include "p2carry1_game.inc"   /* rel029a item 6: the second human's ammo and herbs carry on to the next section (offline split game) */
 
 /* client: an enemy's blow on this PC's human, decided on the host (PCHIT) */
 static void op_pc_hit(void *u, w1_key att, const uint8_t *payload, unsigned len)
@@ -1335,6 +1337,7 @@ static void model_sync(void)
         pmot_reset();
         cut_reset();
         lid_reset();
+        d2pn_reset();
         if (tap_lk != lk) {
             lk_set_note_tap(lk, tap_note, NULL);
             tap_lk = lk;
@@ -1473,6 +1476,7 @@ static void world_frame(void)
             lever_pass(now);   /* sync022 W1: levers (objsync1.h) */
             pmot_pass(now);    /* sync022: the partner's interaction motions (pmot1.h) */
             lid_pass(now);     /* sync022: this PC's boxes opened / closed by its own human (lid1.h) */
+            d2pn_pass(now);    /* rel029a B-net: the own human's wait at a two-person door to the partner, the puppet joins (d2pn1.h) */
             vital_pass(now);
             pickpend_pass();
             unsigned ep = w1_epoch(&N.w);
@@ -1485,6 +1489,7 @@ static void world_frame(void)
                 pmot_reset();    /* sync022: the puppet mirror of the old level instance is dropped without a call */
                 cut_reset();     /* sync022: the movie words and counts of the old level instance */
                 lid_reset();     /* sync022: the boxes seen in the old level instance */
+                d2pn_reset();    /* rel029a: the door words of the old level instance */
                 local_reset();   /* rev1 live 11: the enemy log and the local1 table belong to one level instance */
                 wlog("level instance (epoch %u): model reset%s", ep, bound_role == W1_HOST ? ", the host's pass registers the placed enemies" : ", the client waits for the host's SPAWN events");
             }
@@ -1493,6 +1498,7 @@ static void world_frame(void)
     if (last_want || bound || solo_w.state != S1_W_IDLE || solo_w.back_pending) solo_pass();   /* ep1-solo: the story's switched-off humans and the watch */
     hk2_pass(GetTickCount());   /* rel028d: Hunk in the story's solo parts (hunk2_game.inc) */
     hunk_local_pass(GetTickCount());   /* hunk1.h: the start gun and the fall-out rescue of a Hunk human, session or not */
+    p2carry_pass(GetTickCount());      /* rel029a item 6: the second human's resources across sections (offline split game) */
     LeaveCriticalSection(&mcs);
 }
 
@@ -1819,7 +1825,7 @@ static int set_switch(const char *name, const char *v, char *out, int size)
         {"vital", &f_vital, 1},   {"death87", &f_death87, 1}, {"despawn", &f_despawn, 2}, {"yawidx", &f_yawidx, 2}, {"revive", &f_revive, 1}, {"puppethits", &f_puppethits, 1},
         {"story", &f_story, 1},   {"localrun", &f_localrun, 1}, {"rearr", &f_rearr, 1}, {"ewatch", &f_ewatch, 1}, {"watchzone", &f_watchzone, 1}, {"watchstage", &f_watchstage, 1},
         {"watchrep", &f_watchrep, 1}, {"rloc", &f_rloc, 1}, {"watchmap", &f_watchmap, 1}, {"zkeep", &f_zkeep, 1}, {"handover", &f_handover, 1}, {"fallguard", &f_fallguard, 1}, {"fallres", &f_fallres, 1}, {"rguard", &f_rguard, 1},
-        {"hitx", &f_hitx, 1}, {"rdeath", &f_rdeath, 1}, {"deadguard", &f_deadguard, 1}, {"watchcam", &f_watchcam, 1}, {"watchlight", &f_watchlight, 1}, {"motion", &f_motion, 1}, {"bagsync", &f_bagsync, 1}, {"levers", &f_levers, 1}, {"sfobj", &f_sfobj, 1}, {"pmot", &f_pmot, 1}, {"pmtrav", &f_pmtrav, 1}, {"pmidx", &f_pmidx, 1}, {"cut", &f_cut, 1}, {"cutskip", &f_cutskip, 1}, {"lids", &f_lids, 1},
+        {"hitx", &f_hitx, 1}, {"rdeath", &f_rdeath, 1}, {"deadguard", &f_deadguard, 1}, {"watchcam", &f_watchcam, 1}, {"watchlight", &f_watchlight, 1}, {"motion", &f_motion, 1}, {"bagsync", &f_bagsync, 1}, {"levers", &f_levers, 1}, {"sfobj", &f_sfobj, 1}, {"pmot", &f_pmot, 1}, {"pmtrav", &f_pmtrav, 1}, {"pmidx", &f_pmidx, 1}, {"cut", &f_cut, 1}, {"cutskip", &f_cutskip, 1}, {"lids", &f_lids, 1}, {"d2p", &f_d2p, 1}, {"p2carry", &f_p2carry, 1},
         {"bagdlc", &f_bagdlc, 1}, {"bagroom", &f_bagroom, 1},
     };
     if (!strcmp(name, "snap") && v[0] >= '0' && v[0] <= '9') {   /* distance in units, 0 = off */
@@ -1947,6 +1953,10 @@ void world_cmd(const char *arg, char *out, int size)
         snprintf(out, (size_t)size, "world stage: own floor codes %04x %04x %04x %04x | LAB force %04x %04x %04x %04x (answers %u) | watch: partner codes %04x %04x %04x %04x",
                  (unsigned)st_own_codes[0], (unsigned)st_own_codes[1], (unsigned)st_own_codes[2], (unsigned)st_own_codes[3], (unsigned)st_force[0], (unsigned)st_force[1],
                  (unsigned)st_force[2], (unsigned)st_force[3], st_force_used, (unsigned)ST.partner[0], (unsigned)ST.partner[1], (unsigned)ST.partner[2], (unsigned)ST.partner[3]);
+    } else if (!strcmp(sub, "p2carry")) {   /* rel029a item 6 */
+        p2carry_status(out, size, a2, a3);
+    } else if (!strcmp(sub, "d2p")) {   /* rel029a B-net: the two-person doors (d2pn1.h) */
+        d2pn_status(out, size);
     } else if (!strcmp(sub, "lids")) {   /* sync022: the partner's lockers / weapon boxes as a picture (lid1.h) */
         lid_status(out, size);
     } else if (!strcmp(sub, "pmot")) {   /* sync022: the puppet's interaction motions (pmot1.h) */

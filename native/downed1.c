@@ -130,6 +130,32 @@ static void wrf(unsigned a, float v)
     WriteProcessMemory(GetCurrentProcess(), (void *)a, &v, sizeof v, &got);
 }
 
+/* rel029a item 9b (issue #3, the RE5 rule): the revive heals by what the reviver carries. A HERB in the reviver's bag (mHerbNum, pack unit+0xFE8 +0xC8) is used on the spot and the
+ * revived human stands up with full health; without a herb he is up with 1 hp (the old fixed 35 % is kept only where the reviver's bag is not on this PC: network, no unit).
+ * LAB `downed herb 0|1` (0 = the old 35 %). Returns the fraction of max hp for d1p_up / the hp write; `how` for the log. */
+static volatile int d1_herb_rule = 1;
+static unsigned d1_herb_used, d1_one_hp;
+static float d1_revive_pct(unsigned reviver, unsigned unit, char *how, size_t hown)
+{
+    if (!d1_herb_rule || d1_netmode || !reviver) {
+        snprintf(how, hown, "%.0f%% hp (%s)", D1_REVIVE_PCT * 100.0f, !d1_herb_rule ? "herb rule off" : d1_netmode ? "network: the reviver's bag is on the other PC" : "no reviver unit");
+        return D1_REVIVE_PCT;
+    }
+    unsigned pk = rd32(reviver + 0xFE8u), herbs = pk > 0x10000u ? rd32(pk + 0xC8u) : 0;
+    if (herbs > 0 && herbs <= 99) {
+        DWORD wrote = 0;
+        unsigned left = herbs - 1;
+        WriteProcessMemory(GetCurrentProcess(), (void *)(pk + 0xC8u), &left, 4, (SIZE_T *)&wrote);
+        d1_herb_used++;
+        snprintf(how, hown, "the reviver's herb is used (%u -> %u): full hp", herbs, left);
+        return 1.0f;
+    }
+    float mx = rdf(unit + D1_MAX_OFF);
+    d1_one_hp++;
+    snprintf(how, hown, "no herb in the reviver's bag: 1 hp");
+    return mx > 1.0f ? 1.0f / mx : D1_REVIVE_PCT;
+}
+
 static float dist_sq(unsigned a, unsigned b)
 {
     float dx = rdf(a + D1_POS_OFF) - rdf(b + D1_POS_OFF);
@@ -240,6 +266,8 @@ static void d1_unit_line(unsigned u, char *out, int size)
              u ? (rd32(u + D1P_PSTATE_OFF) & D1P_BAN_BIT) != 0 : 0, u ? rd32(u + D1P_FLAGS_OFF) : 0, v, v ? rd32(v + D1P_V_STATE) : 0);
 }
 
+static volatile LONG d1_held_nlog;
+static volatile int d1_self_on;                /* rel029a (E): the optional self get-up after 8 s (default OFF: it changes the balance; REV1_DOWNED_SELF=1 or `downed self 1`; split screen only, no lobby row yet) */
 /* the stock Damage, from the trampoline: it does not come back through the hook */
 static void d1_call_stock_damage(unsigned unit, float dmg)
 {
@@ -290,7 +318,10 @@ static void TC d1_hook_damage(void *self, float dmg)
             float hp = rdf(unit + D1_HP_OFF);
             EnterCriticalSection(&d1_cs);
             float before = dmg;
-            dmg = d1n_absorb(&d1_net, hp, dmg, GetTickCount());
+            if (rd32(unit + 0xE34u) == 0)   /* rel029a (9a): a human held by an enemy takes the stock hit (see d1_absorb_held) */
+                dmg = d1n_absorb(&d1_net, hp, dmg, GetTickCount());
+            else if (InterlockedIncrement(&d1_held_nlog) <= 8)
+                d1_log("downed1: net: the own human (slot %d) is held by an enemy: hit %.1f (hp %.1f) is not softened", d1_net_me, (double)dmg, (double)hp);
             LeaveCriticalSection(&d1_cs);
             if (dmg != before)
                 d1_log("downed1: net: hit on the own human (slot %d): hp %.1f, damage %.1f -> %.1f (kept at 1 hp, the rule)", d1_net_me, hp, before, dmg);
@@ -303,8 +334,11 @@ static void TC d1_hook_damage(void *self, float dmg)
         float hp = rdf(unit + D1_HP_OFF);
         EnterCriticalSection(&d1_cs);
         float before = dmg;
-        dmg = d1_absorb(&d1_pair, k, hp, dmg, GetTickCount());
+        uint32_t held = rd32(unit + 0xE34u);   /* rel029a (9a): GR1_OFF_HELD */
+        dmg = d1_absorb_held(&d1_pair, k, hp, dmg, GetTickCount(), held);
         LeaveCriticalSection(&d1_cs);
+        if (held && InterlockedIncrement(&d1_held_nlog) <= 8)
+            d1_log("downed1: human %d is held by an enemy (+0xE34 = %u): hit %.1f (hp %.1f) is not softened, the grab's death and the game over follow", k, held, (double)dmg, (double)hp);
         if (dmg != before)
             d1_log("downed1: hit on human %d: hp %.1f, damage %.1f -> %.1f (kept at 1 hp, the rule)", k, hp, before, dmg);
     }
@@ -374,15 +408,17 @@ static void d1_apply(const d1_action *a, unsigned unit, unsigned reviver)
         if (d1_pose_on && d1_pose_ready() && reviver && a->arg >= 0 && a->arg < D1_N)
             d1p_revive_stop(&d1_ops, reviver, &d1_ph[a->arg]);
         int r = -1;
+        char how[96];
+        float pct = d1_revive_pct(reviver, unit, how, sizeof how);
         if (d1_pose_on && d1_pose_ready())
-            r = d1p_up(&d1_ops, unit, &d1_ph[a->who], D1_REVIVE_PCT);   /* the frozen get-up plays on; hp via the Raid revive function */
+            r = d1p_up(&d1_ops, unit, &d1_ph[a->who], pct);   /* the frozen get-up plays on; hp via the Raid revive function */
         else {
             float mx = rdf(unit + D1_MAX_OFF);
             if (mx > 1.0f)
-                wrf(unit + D1_HP_OFF, D1_REVIVE_PCT * mx);
+                wrf(unit + D1_HP_OFF, pct * mx);
         }
         d1_unit_line(unit, line, sizeof line);
-        d1_log("downed1: human %d is up again (%.0f%% hp), pose %s: %s", a->who, D1_REVIVE_PCT * 100.0f, r < 0 ? "off" : r == D1P_OK ? "get-up + hp" : "REFUSED", line);
+        d1_log("downed1: human %d is up again (%s), pose %s: %s", a->who, how, r < 0 ? "off" : r == D1P_OK ? "get-up + hp" : "REFUSED", line);
         break;
     }
     case D1_A_REVIVE_PLAY: {
@@ -700,7 +736,7 @@ static void d1_frame(void)
     if (!d1_on && !d1_god)
         return;
     if (!d1_env_forced) {   /* rel026: the split rule follows the lobby row (default ON, 60 s) */
-        unsigned f = (unsigned)d1_row_flags;
+        unsigned f = (unsigned)d1_row_flags | (d1_self_on ? CP_SESS_DOWNED_SELF : 0u);
         int on = (f & 1u) != 0;
         if (on && f != d1_flags) {
             d1_flags = f;
@@ -868,6 +904,24 @@ void downed_cmd(const char *arg, char *out, int size)
                  (long)d1_god_enemy, d1_hooked ? "in" : d1_hook_failed ? "REFUSED (bytes)" : "not yet (next pass)");
         return;
     }
+    if (!strcmp(w, "herb")) {   /* LAB (rel029a 9b): downed herb 0|1 = the revive heals by the reviver's herb (1, default: herb = full hp, none = 1 hp) or the old fixed 35 % (0) */
+        char v[16] = "";
+        sscanf(arg, "%*s %15s", v);
+        if (v[0] == '0' || v[0] == '1') d1_herb_rule = v[0] == '1';
+        snprintf(out, (size_t)size, "downed1: revive heal rule %s (herbs used %u, 1-hp revives %u)", d1_herb_rule ? "HERB / 1 hp (RE5)" : "fixed 35 % (old)", d1_herb_used, d1_one_hp);
+        return;
+    }
+    if (!strcmp(w, "self")) {   /* downed self 0|1: the optional self get-up after 8 s without a reviver (default 0 = off) */
+        if (k == 0 || k == 1) {
+            d1_self_on = k;
+            if (k) d1_flags |= CP_SESS_DOWNED_SELF; else d1_flags &= ~CP_SESS_DOWNED_SELF;
+            EnterCriticalSection(&d1_cs);
+            for (int k2 = 0; k2 < D1_N; k2++) d1_pair.d[k2].cfg.self_ms = k ? DL_SELF_MS : 0u;
+            LeaveCriticalSection(&d1_cs);
+        }
+        snprintf(out, (size_t)size, "downed1: self get-up %s (a human who lies %u s without a reviver stands up by himself; network sessions: not supported yet)", d1_self_on ? "ON" : "off", DL_SELF_MS / 1000u);
+        return;
+    }
     if (!strcmp(w, "revive")) {   /* LAB A/B: downed revive old|new (old = the 02a375b hold: game word only, 3-D reach 170, no grace, no button priority) */
         char v[16] = "";
         sscanf(arg, "%*s %15s", v);
@@ -980,6 +1034,10 @@ int downed1_init(void)
     if (r1_env("REV1_DOWNED_BLEED", v, sizeof v)) {   /* seconds: 60 (default), 30, 120, 0 = never (the presets of the session flags) */
         int b = atoi(v);
         d1_flags = CP_SESS_DOWNED | ((b == 30 ? 1u : b == 120 ? 2u : b == 0 && v[0] == '0' ? 3u : 0u) << 1);
+    }
+    if (r1_env("REV1_DOWNED_SELF", v, sizeof v) && v[0] == '1') {
+        d1_self_on = 1;
+        d1_flags |= CP_SESS_DOWNED_SELF;
     }
     if (r1_env("REV1_LAB_GOD", v, sizeof v) && v[0] == '1')
         d1_god = 1;

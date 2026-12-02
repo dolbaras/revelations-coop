@@ -64,6 +64,17 @@ static inline float d1_absorb(d1_pair_t *p, int k, float hp, float dmg, uint32_t
     return hp > 1.0f ? hp - 1.0f : 0.0f;
 }
 
+/* rel029a (queue item 9a): a human HELD by an enemy (victim +0xE34 != 0: an Ooze bite, a Wall Blister, a Globster eat) is never softened. A lethal bite absorbed to 1 hp
+ * leaves the enemy in its bite loop without a finisher (the killing blow of the grab state needs hp <= 0): the victim hangs in the grab animation for ever (the tester's
+ * "stuck in the animation, no game over"), and a DOWN human held that way is absorbed for ever ("a hit on a DOWN human changes nothing"). A held human takes the hit as the
+ * stock game gives it: the grab's own death state (0x47) follows, and the death rules (game over when a human dies) handle it. */
+static inline float d1_absorb_held(d1_pair_t *p, int k, float hp, float dmg, uint32_t now, uint32_t held)
+{
+    if (held && dmg > 0.0f)
+        return dmg;
+    return d1_absorb(p, k, hp, dmg, now);
+}
+
 /* the hold of human k: holding = the revive button is down, in_range = the other human is close enough. The target is the other human. */
 static inline void d1_hold(d1_pair_t *p, int k, int holding, int in_range, uint32_t now)
 {

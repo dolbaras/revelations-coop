@@ -1436,6 +1436,20 @@ static int sc_slot_name(unsigned pcs, unsigned i, char *out, int size)
     return 0;
 }
 static int sc_is_cutscene_name(const char *n) { return (n[0] == 'd' || n[0] == 'D') && (n[1] == 'e' || n[1] == 'E') && (n[2] == 'm' || n[2] == 'M') && (n[3] == 'o' || n[3] == 'O') && (n[4] == '\\' || n[4] == '/'); }
+/* rel029a: 1 while a scene-manager slot runs a resource whose name contains `sub` and has not ended (hunk2_game.inc asks for the reunion demo of 2-2: demo\d0\22_048_0\22_048_0_main) */
+int split_demo_running(const char *sub)
+{
+    unsigned pcs = rd32(sc_pcs_cell);
+    if (!pcs || !sub || !sub[0])
+        return 0;
+    for (unsigned i = 0; i < 16; i++) {
+        unsigned u = rd32(pcs + 0x284 + 4 * i);
+        char nm[48];
+        if (u && !rd8(pcs + 0x1EC + i) && sc_slot_name(pcs, i, nm, sizeof nm) && strstr(nm, sub))
+            return 1;
+    }
+    return 0;
+}
 
 /* the signals of this pass: bit 1 MOVIE, 2 SCENE, 4 CAMERA; *what = the first running cutscene's name */
 static unsigned scene_signals(unsigned mgr0, const char **what)
@@ -1556,8 +1570,65 @@ static int scene_rule(unsigned mgr0, const char **why)
 static void scene_log_pass(void);   /* fix023 LAB (below, with the probes) */
 
 /* ====================================================================== viewports ====================================================================== */
+/* ====================================================================== the second human near the first human's camera (rel029a item 7) ======================================================================
+ * Report (issue #3): the second human's model vanishes when he is close to the first human until the first one walks away. CAUSE (live + static, notes/rel029a.md): the engine's
+ * cCameraCumberControl (exe 0x4A24A0, one object per player at unit+0xEC0, update reached by the tail jump at 0x6CCC07) fades a character out when it comes closer to the camera of
+ * the CURRENT viewport index (0x489E20: [sCamera + [0x116C3E4] * 0x190 + 0x34]) than the control's distance (the control holds 90 / 70, 65 / 60, 130 / 120 for the three modes,
+ * times the unit's scale +0x60: 130 * 1.28 = 166 for a player in mode 2) and writes the unit's alpha (+0x158) 0.0 (state flags +0xC 0x11, +0x2C 0.0). The unit's alpha is one number
+ * for BOTH halves, and the update of the second human runs with the first human's viewport: in the first human's half the camera hangs ~235 units behind him, a second human
+ * who stands within 166 units of that camera (right behind the first human, between him and his lens) vanishes in BOTH halves (measured: alpha 1.0 at 170, 0.0 at 166 and nearer).
+ * FIX: while the split runs the second human's control is not run (the stock behaviour of a person who is not the viewed one near the camera is a feature for the AI partner of a
+ * single screen: nobody here is an AI partner); a fade that was already started is undone at once (alpha / +0x2C back to 1.0, flags 0x11 -> 0x09). The jump at 0x6CCC07 is redirected
+ * once (E9 rel32 at 0x6CCC07 checked against 0x4A24A0) when the split first runs; without a split the stock bytes stay. LAB `split cumber 0|1` (0 = the old behaviour, for a before picture). */
+static unsigned cumber_unit;   /* the second human's unit while the split runs a gameplay view (0 = stock) */
+static int cumber_on = 1, cumber_state;   /* cumber_state: 0 = not patched, 1 = redirected, -1 = refused */
+static unsigned n_cumber_skip, n_cumber_undo;
+static void (FC *orig_cumber)(unsigned) = (void (FC *)(unsigned))0x4A24A0u;
+static void FC wrap_cumber(unsigned ctl)
+{
+    unsigned owner = ctl ? *(volatile unsigned *)(size_t)(ctl + 4) : 0;   /* (the engine's own control object: a plain read, no system call) */
+    if (owner && cumber_on && owner == cumber_unit) {
+        n_cumber_skip++;
+        float a = 0.f, one = 1.0f;
+        unsigned fl = rd32(ctl + 0xC);
+        if (r1_safe_read((void *)(size_t)(owner + 0x158), &a, 4) && a < 1.0f) {   /* a fade of the stock control (or the story's): only the control's own fade is undone */
+            if (fl & 0x10u) {   /* 0x10 = "faded out near the camera" (hidden state flags 0x11, shown 0x09) */
+                float *pa = (float *)(size_t)(owner + 0x158), *pc = (float *)(size_t)(ctl + 0x2C), *ps = (float *)(size_t)(ctl + 0x28);
+                *pa = one, *pc = one, *ps = one;
+                *(volatile unsigned *)(size_t)(ctl + 0xC) = (fl & ~0x94u) | 0x8u;
+                if (n_cumber_undo++ < 8)
+                    r1_log("split: the second human (unit %08x) was faded out near the camera (control flags %08x, alpha %.2f): shown again", owner, fl, a);
+            }
+        }
+        return;
+    }
+    orig_cumber(ctl);
+}
+static void cumber_patch(void)
+{
+    if (cumber_state)
+        return;
+    unsigned char b[5];
+    int rel;
+    if (!r1_safe_read((void *)0x6CCC07u, b, 5) || b[0] != 0xE9 || (memcpy(&rel, b + 1, 4), (unsigned)(0x6CCC07u + 5 + (unsigned)rel) != 0x4A24A0u)) {
+        r1_log("split: the camera-fade jump at 6CCC07 is not the expected jmp 4A24A0: not redirected (the second human may fade near the first human's camera)");
+        cumber_state = -1;
+        return;
+    }
+    unsigned nrel = (unsigned)(size_t)wrap_cumber - (0x6CCC07u + 5);
+    if (code_write32(0x6CCC08u, nrel)) {
+        cumber_state = 1;
+        r1_log("split: camera-fade control of the second human is switched off while the split runs (jmp at 6CCC07 -> %p)", (void *)wrap_cumber);
+    } else
+        cumber_state = -1;
+}
+
+#include "sndlis1_game.inc"
+
 static void teardown(const char *why)
 {
+    cumber_unit = 0;
+    snd_frame(0, 0, 0, 0);
     menu_world_frame(0);   /* rel028c: an item menu that was open when the split goes away must not leave its owner banned */
     aim_view(0, 0, 0);
     scope2_frame(0, 0);
@@ -1828,6 +1899,8 @@ void split_frame(void)
             hud_destroy(gui == 1 ? "pause / game over screen opened" : "cutscene");
         if (gui == 1 || (!gui && (cutscene || scene)))
             hud_unstable();
+        cumber_unit = 0;
+        snd_frame(0, 0, 0, 0);
         wr8(v2 + 0x10, 0);
         wr8(v0 + 0x13, sv.mode0);
         wr8(v2 + 0x13, sv.mode);
@@ -1841,6 +1914,9 @@ void split_frame(void)
         r1_log("split: gameplay view again, split resumes");
     }
     capture_set_interact(1, VP_SECOND);   /* fix022 (interact1.h): both humans are local and in play: the second one operates the objects he is nearest to */
+    cumber_patch();
+    cumber_unit = other_unit;   /* rel029a item 7: the second human does not fade near the first human's camera */
+    snd_frame(mgr0, mgr1, unit_by_slot((unsigned)capture_own_effective()), other_unit);   /* rel029a item 8: the second human's sound listener */
     fall_rescue(unit_by_slot((unsigned)capture_own_effective()), other_unit);
     int fix = 0;
     if (rd32(v2 + 4) != mgr1)
@@ -1943,6 +2019,19 @@ int split_view_danger(int viewport)
     unsigned r = root(), m = r ? rd32(r + (viewport ? 0xCE4u : 0xCE0u)) : 0, u = m ? rd32(m + 0x74u) : 0;
     if (!active || suspended || u < 0x10000u)
         return -1;
+    return rd32(u + 0xF04u) >= 1u ? 1 : 0;
+}
+/* rel029a (B): the danger state and the hp fraction of the human of a viewport (the target of that viewport's camera manager): 1 = in danger (condition >= 1), 0 = not, -1 = no split
+ * picture / no unit. *frac = hp / max hp (1 when unknown). The second human's own low-health cue (d3d.c p2fx) uses it. */
+int split_view_hp(int viewport, float *frac)
+{
+    unsigned r = root(), m = r ? rd32(r + (viewport ? 0xCE4u : 0xCE0u)) : 0, u = m ? rd32(m + 0x74u) : 0;
+    if (!active || suspended || u < 0x10000u)
+        return -1;
+    unsigned hb = rd32(u + 0xE38u), mb = rd32(u + 0xE40u);
+    float hp, mx;
+    memcpy(&hp, &hb, 4), memcpy(&mx, &mb, 4);
+    if (frac) *frac = (mx > 1.0f && hp >= 0.0f && hp <= mx * 1.01f) ? hp / mx : 1.0f;
     return rd32(u + 0xF04u) >= 1u ? 1 : 0;
 }
 unsigned split_second_minimap(void) { return hud.mm; }   /* the second HUD set's uMiniMapManager (0 = none): mapptn1_game.c logs what it shows */
@@ -2224,6 +2313,12 @@ void split_cmd(const char *arg, char *out, int size)
         if (a1[0])
             d3d_hudfit_set(atoi(a1));
         snprintf(out, (size_t)size, "HUD fit %s (%u GUI projections adjusted so far)", d3d_hudfit_is_on() ? "ON" : "OFF (old behaviour)", d3d_hudfit_count());
+    } else if (!strcmp(sub, "p2fx")) {   /* rel029a: split p2fx [0|1]: the second human's own low-health grey wash + red vignette over his half (default 1) */
+        extern volatile LONG d3d_p2fx_on;
+        extern void d3d_p2fx_stats(char *, int);
+        if (a1[0] == '0' || a1[0] == '1')
+            d3d_p2fx_on = a1[0] == '1';
+        d3d_p2fx_stats(out, size);
     } else if (!strcmp(sub, "greyfix")) {   /* rel028b: split greyfix [0|1]: the low-health grey pass is drawn only in the half of the human who is in danger (1, default) or in both halves (0, stock) */
         extern volatile LONG d3d_greyfix_on;
         if (a1[0])
@@ -2234,6 +2329,25 @@ void split_cmd(const char *arg, char *out, int size)
         if (a1[0])
             d3d_scanbars_on = atoi(a1) != 0;
         snprintf(out, (size_t)size, "scan view strips %s", d3d_scanbars_on ? "black (ON)" : "stock (the filtered world)");
+    } else if (!strcmp(sub, "snd")) {   /* LAB (rel029a item 8): split snd [0|1|v] = the second human's sound listener (1, default) or the stock one (0); v lists the voices */
+        if (!strcmp(a1, "probe")) {
+            snd_probe = atoi(a2) != 0;
+            if (snd_probe && !snd_mix_hook())
+                snd_probe = 0;
+        } else if (!strcmp(a1, "rule")) {   /* LAB: split snd rule 0|1 (0 = clearly-nearer human's listener, default; 1 = louder of the two listeners, mixes twice) */
+            if (atoi(a2) == 1 && snd_mix_hook())
+                snd_rule = 1;
+            else
+                snd_rule = 0;
+        }
+        else if (a1[0] == '0' || a1[0] == '1')
+            snd_on = a1[0] == '1';
+        snd_status(out, size, a1[0] == 'v');
+    } else if (!strcmp(sub, "cumber")) {   /* LAB (rel029a item 7): split cumber 0|1 = the second human is not faded out near the first human's camera (1, default) or the stock fade (0, before picture) */
+        if (a1[0])
+            cumber_on = atoi(a1) != 0;
+        snprintf(out, (size_t)size, "second human's camera fade: %s (jump %s, unit %08x, %u runs skipped, %u fades undone)", cumber_on ? "OFF (the fix)" : "stock (old behaviour)",
+                 cumber_state == 1 ? "redirected" : cumber_state < 0 ? "REFUSED" : "not written yet", cumber_unit, n_cumber_skip, n_cumber_undo);
     } else if (!strcmp(sub, "mmscreen")) {   /* LAB: split mmscreen 0|1 (minimap1): the split minimaps computed with the half's size (1, default) or the whole screen's (0, old) */
         if (a1[0])
             mm_screen_on = atoi(a1) != 0;

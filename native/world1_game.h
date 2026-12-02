@@ -14,6 +14,8 @@ void world_cmd(const char *arg, char *out, int size);
 /* allep1 (hunk1.h): the class id the engine builds the humans of the NEXT level start from, slot 1 = the second human; id 0 = stop persisting (any thread). The engine rewrites the id at
  * every section start, so a persisted writer puts it back every few ms. Used by the section-start hooks of rolebarrier1_game.c for Hunk in the solo part 16-2. */
 void world_player_class(unsigned slot, unsigned id);
+void world_p2carry_section(unsigned area);   /* rel029a item 6: any section start (rolebarrier1_game.c sect_start), the raw area hash */
+void world_hunk_section(unsigned area);   /* rel029a: the section an offline split game starts (0 = none / the title): the 2-2 solo part of Hunk (hunk2_game.inc) */
 
 /* ep1-solo (solo1.h): readers for the other modules (any thread; 0 / not when the network glue is not running) */
 int solo1_watch_now(unsigned *watched, unsigned *enters);   /* 1 = this PC's human is switched off by the story and viewport 0 follows the other human (*watched = his unit) */

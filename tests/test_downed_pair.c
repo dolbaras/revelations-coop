@@ -179,6 +179,44 @@ int main(void)
     CHECK(dl_state(&P.d[0], 1) == DL_DEAD && dl_state(&P.d[1], 1) == DL_DEAD);
     CHECK(has(D1_A_DIE, 0));
 
+    /* 15. rel029a (9a): a human HELD by an enemy (+0xE34 != 0) is never softened: the lethal bite is applied (the grab's death follows), not absorbed to 1 hp */
+    d1_init(&P, CP_SESS_DOWNED, T0);
+    CHECK(d1_absorb_held(&P, 1, 5.0f, 9.0f, T0, 0) == 4.0f);   /* free: the old rule (kept at 1 hp, DOWN) */
+    step(T0);
+    CHECK(d1_is_down(&P, 1));
+    d1_init(&P, CP_SESS_DOWNED, T0);
+    CHECK(d1_absorb_held(&P, 1, 5.0f, 9.0f, T0, 1) == 9.0f);   /* held: the full bite */
+    step(T0);
+    CHECK(!d1_is_down(&P, 1) && na == 0);                      /* no DOWN, nothing to do: the stock death takes over */
+    d1_init(&P, CP_SESS_DOWNED, T0);
+    CHECK(d1_absorb_held(&P, 0, 5.0f, 9.0f, T0, 0) == 4.0f);
+    step(T0);
+    CHECK(d1_is_down(&P, 0));
+    CHECK(d1_absorb_held(&P, 0, 1.0f, 3.0f, T0 + 100, 0) == 0.0f || d1_absorb_held(&P, 0, 1.0f, 3.0f, T0 + 100, 0) == 3.0f);   /* a DOWN human, free: absorbed */
+    CHECK(d1_absorb_held(&P, 0, 1.0f, 3.0f, T0 + 200, 1) == 3.0f);   /* a DOWN human that is then held: the bite is applied (no endless loop) */
+    CHECK(d1_absorb_held(&P, 0, 1.0f, 0.0f, T0 + 300, 1) == 0.0f);   /* a zero hit stays zero */
+
+    /* 16. rel029a (E): the optional self get-up (flag bit 3, 8 s): a human who lies 8 s without a reviver stands up by himself; off by default; a revive in progress freezes the timer */
+    d1_init(&P, CP_SESS_DOWNED, T0);                                /* default: no self get-up */
+    CHECK(d1_absorb(&P, 1, 5.0f, 9.0f, T0) == 4.0f);
+    step(T0);
+    for (uint32_t tt = T0; tt < T0 + 20000; tt += 100) step(tt);
+    CHECK(d1_is_down(&P, 1));                                       /* 20 s: still lying (bleeds out at 60 s) */
+    d1_init(&P, CP_SESS_DOWNED | CP_SESS_DOWNED_SELF, T0);
+    CHECK(d1_absorb(&P, 1, 5.0f, 9.0f, T0) == 4.0f);
+    step(T0);
+    int ups = 0;
+    for (uint32_t tt = T0 + 100; tt < T0 + 7900; tt += 100) { step(tt); ups += has(D1_A_GET_UP, 1); }
+    CHECK(ups == 0 && d1_is_down(&P, 1));                           /* 7.9 s: not yet */
+    for (uint32_t tt = T0 + 7900; tt < T0 + 8300; tt += 100) { step(tt); ups += has(D1_A_GET_UP, 1); }
+    CHECK(ups == 1 && !d1_is_down(&P, 1));                          /* 8 s: up, once */
+    CHECK(dl_state(&P.d[0], 1) == DL_ALIVE);                        /* the other machine's mirror follows */
+    d1_init(&P, CP_SESS_DOWNED | CP_SESS_DOWNED_SELF, T0);          /* a revive in progress keeps him down past 8 s */
+    CHECK(d1_absorb(&P, 1, 5.0f, 9.0f, T0) == 4.0f);
+    step(T0);
+    for (uint32_t tt = T0 + 100; tt < T0 + 9000; tt += 100) { d1_hold(&P, 0, 1, 1, tt); step(tt); if (has(D1_A_GET_UP, 1) && !d1_is_down(&P, 1)) break; }
+    CHECK(!d1_is_down(&P, 1));                                      /* the revive (3 s hold) raised him before 8 s: one get-up, by the reviver */
+
     printf("test_downed_pair: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

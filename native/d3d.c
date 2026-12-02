@@ -20,6 +20,7 @@
 #include "r1.h"
 #include "devreset.h"
 #include "flash2.h"
+#include "split.h"
 
 typedef IDirect3D9 *(WINAPI *Direct3DCreate9_t)(UINT);
 typedef HRESULT (WINAPI *CreateDevice_t)(IDirect3D9 *, UINT, D3DDEVTYPE, HWND, DWORD, D3DPRESENT_PARAMETERS *, IDirect3DDevice9 **);
@@ -279,6 +280,97 @@ static void tr_flush(void)
     r1_log("d3dtrace: %ld events written to %s", (long)n, path);
 }
 
+/* rel029a (queue item 4 of 0.2.8 / B): the second human's OWN low-health cue. The engine draws the damage overlay (uGUI_Damage, blood) and the grey pass for the FIRST human only (its condition
+ * drives both); the second human's half showed nothing when he was in danger (the stock greyfix above only stops the first human's grey from covering his half). While the human of viewport 1 is in
+ * danger (condition >= 1, the stock low-health limp) and the split shows both halves, this draws, over THAT half only and before Present: a grey wash (alpha blend, takes the colour out of the picture)
+ * and a dark red vignette (alpha gradient at the four edges), both growing as his hp falls. It is the mod's own approximation, not the engine's pass (no shader copy of the scene): the HUD of that
+ * half sits under the wash. Fixed-function pre-transformed triangles under a captured / re-applied state block. `split p2fx 0|1` (default 1), env REV1_P2FX=0. */
+volatile LONG d3d_p2fx_on = 1;
+static void *hf_real_vp;   /* (tentative: defined with the hudfit hooks below) */
+int split_view_hp(int viewport, float *frac);
+typedef struct { float x, y, z, rhw; DWORD c; } p2fx_v;
+static volatile LONG p2fx_frames, p2fx_fail;
+static void p2fx_quad(p2fx_v *v, float x0, float y0, float x1, float y1, DWORD c00, DWORD c10, DWORD c01, DWORD c11)
+{
+    p2fx_v a[4] = {{x0, y0, 0.0f, 1.0f, c00}, {x1, y0, 0.0f, 1.0f, c10}, {x0, y1, 0.0f, 1.0f, c01}, {x1, y1, 0.0f, 1.0f, c11}};
+    v[0] = a[0], v[1] = a[1], v[2] = a[2], v[3] = a[2], v[4] = a[1], v[5] = a[3];
+}
+static void p2fx_draw(IDirect3DDevice9 *dev)
+{
+    float frac = 1.0f;
+    if (!d3d_p2fx_on || !hf_real_vp || !split_is_active() || split_view_hp(1, &frac) != 1)
+        return;
+    IDirect3DSurface9 *bb = NULL;
+    D3DSURFACE_DESC dd;
+    if (FAILED(IDirect3DDevice9_GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb)
+        return;
+    IDirect3DSurface9_GetDesc(bb, &dd);
+    IDirect3DSurface9_Release(bb);
+    float W = (float)dd.Width, H = (float)dd.Height;
+    split_state_t st;
+    split_get_state(&st);
+    float x0 = 0.0f, y0 = 0.0f, x1 = W, y1 = H;
+    if (st.layout == SPLIT_TOP_BOTTOM)
+        y0 = H * 0.5f;
+    else
+        x0 = W * 0.5f;
+    float t = (0.40f - frac) / 0.35f;   /* 0 at 40 % hp, 1 at 5 % and below (the condition starts near 35 %) */
+    t = t < 0.25f ? 0.25f : t > 1.0f ? 1.0f : t;
+    DWORD ag = (DWORD)(255.0f * 0.34f * t), ar = (DWORD)(255.0f * 0.80f * t);
+    DWORD grey = (ag << 24) | 0x00707070u, red = (ar << 24) | 0x00780000u, none = 0x00780000u;
+    float bw = (x1 - x0) * 0.26f, bh = (y1 - y0) * 0.30f;
+    p2fx_v v[6 * 5];
+    p2fx_quad(v, x0, y0, x1, y1, grey, grey, grey, grey);
+    p2fx_quad(v + 6, x0, y0, x1, y0 + bh, red, red, none, none);               /* top edge */
+    p2fx_quad(v + 12, x0, y1 - bh, x1, y1, none, none, red, red);              /* bottom edge */
+    p2fx_quad(v + 18, x0, y0, x0 + bw, y1, red, none, red, none);              /* left edge */
+    p2fx_quad(v + 24, x1 - bw, y0, x1, y1, none, red, none, red);              /* right edge */
+    IDirect3DStateBlock9 *sb = NULL;
+    if (FAILED(IDirect3DDevice9_CreateStateBlock(dev, D3DSBT_ALL, &sb)) || !sb) {
+        InterlockedIncrement(&p2fx_fail);
+        return;
+    }
+    IDirect3DStateBlock9_Capture(sb);
+    D3DVIEWPORT9 vp = {0, 0, dd.Width, dd.Height, 0.0f, 1.0f};
+    ((HRESULT(WINAPI *)(IDirect3DDevice9 *, const D3DVIEWPORT9 *))hf_real_vp)(dev, &vp);
+    IDirect3DDevice9_SetVertexShader(dev, NULL);
+    IDirect3DDevice9_SetPixelShader(dev, NULL);
+    IDirect3DDevice9_SetFVF(dev, D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+    IDirect3DDevice9_SetTexture(dev, 0, NULL);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_ALPHABLENDENABLE, TRUE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_BLENDOP, D3DBLENDOP_ADD);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_ZENABLE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_LIGHTING, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_FOGENABLE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_ALPHATESTENABLE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_STENCILENABLE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_COLORWRITEENABLE, 0xF);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_SRGBWRITEENABLE, FALSE);
+    IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+    IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+    IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+    IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+    IDirect3DDevice9_SetTextureStageState(dev, 1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+    IDirect3DDevice9_SetTextureStageState(dev, 1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+    HRESULT hr = IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, 10, v, (UINT)sizeof(p2fx_v));
+    IDirect3DStateBlock9_Apply(sb);
+    IDirect3DStateBlock9_Release(sb);
+    if (FAILED(hr))
+        InterlockedIncrement(&p2fx_fail);
+    if (InterlockedIncrement(&p2fx_frames) == 1)
+        r1_log("p2fx: the second human is in danger (hp %.0f %%): own grey wash + red vignette over his half (layout %s, half %.0f,%.0f - %.0f,%.0f of %.0fx%.0f)", (double)(frac * 100.0f), st.layout == SPLIT_TOP_BOTTOM ? "top/bottom" : "side by side",
+               (double)x0, (double)y0, (double)x1, (double)y1, (double)W, (double)H);
+}
+void d3d_p2fx_stats(char *out, int size)
+{
+    snprintf(out, (size_t)size, "p2fx: %s, frames drawn %ld, failures %ld", d3d_p2fx_on ? "ON" : "off", (long)p2fx_frames, (long)p2fx_fail);
+}
+
 static HRESULT WINAPI hook_Present(IDirect3DDevice9 *dev, const RECT *s, const RECT *d, HWND w, const RGNDATA *r)
 {
     unsigned n = ++frames;
@@ -302,6 +394,7 @@ static HRESULT WINAPI hook_Present(IDirect3DDevice9 *dev, const RECT *s, const R
         lt_install();
         probe_install();
     }
+    p2fx_draw(dev);      /* rel029a: the second human's own low-health cue (before the screenshots: they show it) */
     menu_present(dev);   /* the co-op lobby / title hint (nothing happens unless the menu module published a scene); BEFORE the screenshots so that they show it */
     /* F11: only while the game window is really in front (never reacts to keys meant for another window) */
     static int f11_was;
@@ -531,6 +624,8 @@ static HRESULT WINAPI hf_SetVSC(IDirect3DDevice9 *d, UINT s, const float *p, UIN
 static void hf_install(IDirect3DDevice9 *dev)
 {
     char e[8];
+    if (r1_env("REV1_P2FX", e, sizeof e) && e[0] == '0')
+        d3d_p2fx_on = 0;
     if (r1_env("REV1_HUDFIT", e, sizeof e) && e[0] == '0')
         d3d_hudfit_on = 0;
     hf_real_vp = r1_patch_vtable(dev, 47, (void *)hf_SetViewport);

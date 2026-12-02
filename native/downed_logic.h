@@ -59,6 +59,7 @@ typedef struct {
     uint32_t bleed_ms;         /* 0 = never bleeds out */
     uint32_t revive_ms;        /* mod-driven hold time (dl_local_hold) */
     int get_up_on_leave;       /* the partner left while I lie: stand up (otherwise I would lie for ever) */
+    uint32_t self_ms;          /* rel029a (RE5 spec of the tester): 0 = off (default); else my own human stands up by himself this long after going down when nobody revives him */
 } dl_cfg;
 
 typedef struct {
@@ -438,6 +439,13 @@ static inline void dl_tick(dl_t *d, uint32_t now)
             }
             continue;
         }
+        if (i == d->me && d->cfg.self_ms && (uint32_t)dl_diff(now, h->down_at) >= d->cfg.self_ms) {   /* rel029a: the optional self get-up (default off) */
+            dl_human_reset(h, DL_ALIVE, now);
+            d->n_revive++;
+            dl_push(d, DL_O_GET_UP, d->me, -1);
+            dl_push(d, DL_O_SEND_DONE, d->me, d->me);   /* "I am up": the other machine's mirror follows */
+            continue;
+        }
         if (h->bleed_left == 0x7FFFFFFF) continue;   /* never */
         h->bleed_left -= dt;
         if (h->bleed_left <= 0) {
@@ -475,8 +483,10 @@ static inline int dl_status(const dl_t *d, char *out, int size)
     return o;
 }
 
-/* session flags byte (cp_session.flags): bit 0 = rule on, bits 1..2 = bleed-out preset */
+/* session flags byte (cp_session.flags): bit 0 = rule on, bits 1..2 = bleed-out preset, bit 3 (rel029a) = the optional self get-up after DL_SELF_MS (default off) */
 #define CP_SESS_DOWNED 1u
+#define CP_SESS_DOWNED_SELF 8u
+#define DL_SELF_MS 8000u
 static inline uint32_t dl_preset_ms(unsigned preset) { static const uint32_t t[4] = {60000u, 30000u, 120000u, 0u}; return t[preset & 3]; }
 static inline void dl_cfg_from_flags(dl_cfg *c, unsigned flags)
 {
@@ -484,6 +494,7 @@ static inline void dl_cfg_from_flags(dl_cfg *c, unsigned flags)
     c->bleed_ms = dl_preset_ms((flags >> 1) & 3);
     c->revive_ms = DL_REVIVE_DEFAULT_MS;
     c->get_up_on_leave = 1;
+    c->self_ms = (flags & CP_SESS_DOWNED_SELF) ? DL_SELF_MS : 0u;
 }
 
 #endif

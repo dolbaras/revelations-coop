@@ -78,6 +78,7 @@ void capture_frame(void); /* per logic pass, game thread (registered by capture_
 /* roles */
 void capture_bind(int unit_slot, int pad_slot);   /* hooks are installed on the next pass */
 void capture_unbind(int unit_slot);               /* -1 = all roles (the own slot stays) */
+int capture_release_unit(unsigned unit);   /* rel029a: give one captured unit back (kind / control type as the game had them); 1 = it was captured */
 void capture_set_own(int unit_slot);              /* -1 = engine default (0 offline) */
 void capture_set_camera_follow(int on);           /* camera follows the own slot's character (default on) */
 
@@ -121,6 +122,9 @@ int capture_interact_active(void);
 unsigned capture_wbox_p2(void);   /* rel028: non-zero while the second human's uWeaponBox / Item Box session is open or closing */
 /* 1 = this unit is a captured human driven by its pad slot right now (taken over and its control type / kind still 1); 0 = not captured, passive, or the game took him back */
 int capture_unit_human(unsigned unit);
+int capture_is_door2p(unsigned unit);   /* rel029a: a uDoor2pBase object (two-person door) */
+int capture_d2p_info(unsigned door, unsigned *phase, int *w0, int *w1, unsigned *side, unsigned *flag);   /* rel029a B-net: runner phase, the per-slot wait bytes, the wait state's side / the door's flag byte */
+int capture_d2p_join(unsigned door, int slot);   /* rel029a B-net: the human of that slot (the partner's puppet) into the door's wait state (the engine's own ChangeState) */
 
 /* 1 while any hook of the module is installed or requested (plug-ins skip their own capture hooks then) */
 int capture_busy(void);

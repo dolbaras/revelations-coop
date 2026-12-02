@@ -120,6 +120,7 @@ enum cp_w1_sub { CP_W1_SPAWN = 1, CP_W1_HIT = 2, CP_W1_DEATH = 3, CP_W1_DESPAWN 
 #define CP_W1_OBJ 27    /* sync022, both: a lever move started by this PC's own human (objsync1.h): the other PC's copy plays it with operator -1 */
 #define CP_W1_LID 30    /* sync022, both: this PC's own human opens / closes a locker or a weapon box (lid1.h): the other PC's copy shows the motion */
 #define CP_W1_CUT 29    /* sync022, both: a movie ready here / this player's skip vote (cut1.h) */
+#define CP_W1_D2P 31    /* rel029a, both: this PC's own human waits / stops waiting at a two-person door (d2pn1.h): the other PC puts its puppet into the same wait state */
 #define CP_W1_PMOT 28   /* sync022, both: this PC's human in an interaction state (pmot1.h): the other PC's puppet shows its motion */
 
 enum cp_phase { CP_PHASE_NONE = 0, CP_PHASE_LOBBY = 1, CP_PHASE_LOADING = 2, CP_PHASE_PLAYING = 3 };

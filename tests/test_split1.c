@@ -101,6 +101,8 @@ int testmode_pad_kbpad_get(void) { return 0; }   /* rel027z: split.c asks whethe
 void capture_set_kbx(int on) { (void)on; }
 volatile long d3d_scanbars_on = 1;   /* rel027z: split.c's `split scanbars` switch lives in d3d.c */
 volatile long d3d_greyfix_on = 1;   /* rel028b: split.c's `split greyfix` switch lives in d3d.c */
+volatile long d3d_p2fx_on = 1;      /* rel029a: split.c's `split p2fx` switch lives in d3d.c */
+void d3d_p2fx_stats(char *out, int size) { (void)size; out[0] = 0; }
 static int pad_merged;
 void testmode_pad_merge(int on) { pad_merged = on; }
 int testmode_pad_swapped(void) { return pad_swapped; }

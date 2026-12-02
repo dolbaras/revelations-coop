@@ -52,6 +52,10 @@ static struct {
     uint32_t clear_unit;
     uint32_t lead_ptr;              /* the lead's unit of the level instance seen last */
     s1_unit s1;                     /* is the story's partner (slot field 1 / 2) switched off? */
+    uint32_t p22_area;              /* rel029a: the section the barrier says has just started in an offline split game (2-2 = 0x91020200: Parker waits in the dining room until the reunion) */
+    uint32_t p22_off;               /* rel029a: Parker's unit while WE keep him switched off (the solo part of 2-2) */
+    int p22_since_seen;             /* the reunion demo ran in this level instance */
+    uint32_t pkind;                 /* rel029a: the kind (+0xE30) the switched-off partner had after its release, 0 = nothing to put back */
 } hk2 = {0, HK2_IDLE, {0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, 1, -1, 1, 0, 0, -1, 0, 1, 0, 0, 0};
 
 static int hk2_active(void) { return hk2.st == HK2_ACTIVE && hk2.unit; }
@@ -162,6 +166,38 @@ static void hk2_hide_end(int on)
 
 static void hk2_deactivate(const char *why);
 static void hk2_pass(uint32_t now);
+/* rel029a (item 11, the pistol hanging in the air): the weapon units of a parked Hunk. The stock FsmSetEnablePartner(0) switches the partner's weapon units off together with him (live 2026-12-02 r29p5:
+ * the switched-off Parker's pistol has update + draw bits 0xC00 clear, flags 000f407a); the parking here cleared only Hunk's own bits (000f4052) and his CURRENT weapon unit stayed update + draw ON
+ * (800f4c7a): a pistol of a body that is not there. Hidden at the park, put back at the activation. */
+static uint32_t hk2_wp[16], hk2_wp_fl[16];
+static int hk2_wp_n;
+static void hk2_weapons_hide(uint32_t hu)
+{
+    uint32_t pack = rd32(hu + 0xFE8u);
+    hk2_wp_n = 0;
+    if (!pack) return;
+    for (int i = 0; i < 16; i++) {
+        uint32_t wp = rd32(pack + 4u + 4u * (uint32_t)i), fl;
+        if (wp < 0x10000u || rd32(wp + 0x30u) != hu) continue;
+        int dup = 0;
+        for (int k = 0; k < hk2_wp_n; k++)
+            if (hk2_wp[k] == wp) dup = 1;
+        fl = rd32(wp + 0xCu);
+        if (dup || !(fl & 0xC00u) || hk2_wp_n >= 16) continue;
+        hk2_wp[hk2_wp_n] = wp, hk2_wp_fl[hk2_wp_n++] = fl;
+        wr32(wp + 0xCu, fl & ~0xC00u);
+    }
+    if (hk2_wp_n) wlog("hunk2: the parked Hunk's %d weapon unit(s) (first %08x, flags %08x) are switched off with him (the stock does it for the story's switched-off partner)", hk2_wp_n, (unsigned)hk2_wp[0], (unsigned)hk2_wp_fl[0]);
+}
+static void hk2_weapons_show(uint32_t hu)
+{
+    for (int k = 0; k < hk2_wp_n; k++) {
+        uint32_t wp = hk2_wp[k];
+        if (rd32(wp + 0x30u) == hu) wr32(wp + 0xCu, rd32(wp + 0xCu) | (hk2_wp_fl[k] & 0xC00u));
+    }
+    if (hk2_wp_n) wlog("hunk2: Hunk's %d weapon unit(s) are back in play with him", hk2_wp_n);
+    hk2_wp_n = 0;
+}
 /* the story's FsmSetEnablePartner(on) is about to run (hook_enpart, a network session or `world apply`): on = the partner is back: the slot fields go back BEFORE the stock action picks him */
 static void hk2_story_partner(int on)
 {
@@ -173,6 +209,11 @@ static void hk2_story_partner_after(int on)
     if (on < 0) return;
     hk2.said = on ? 0 : 1;
     hk2_pass(GetTickCount());
+}
+
+static void said_p22_log(uint32_t pu)
+{
+    wlog("hunk2: 2-2 solo part (Parker waits in the dining room until the reunion): Parker (unit %08x) is switched off like the story's FsmSetEnablePartner(0) does", (unsigned)pu);
 }
 
 static void hk2_unit_place(uint32_t u, uint32_t near_unit)
@@ -195,8 +236,15 @@ static int hk2_activate(void)
     if (!lead || !partner || partner == hk2.unit || !hk2.unit || !hk2_listed(hk2.unit)) return 0;
     hk2.partner = partner;
     wr32(partner + 0xE2C, HK2_SLOT_PARTNER_OUT);
+    capture_release_unit(partner);   /* rel029a: a taken-over (kind 1) partner that is switched off blocks the action manager while Hunk's pad is read (Hunk could not open doors): back to the AI partner it was */
+    hk2.pkind = 0;
+    if (rd32(partner + 0xE30) != 2u) {   /* a network guest's partner is a human unit (kind 1) the capture gives back as kind 1: the action manager still stops for it, make it the AI partner it is while it is off */
+        hk2.pkind = rd32(partner + 0xE30);
+        wr32(partner + 0xE30, 2u);
+    }
     wr32(hk2.unit + 0xE2C, HK2_SLOT_ACTIVE);
     wr32(hk2.unit + 0xC, rd32(hk2.unit + 0xC) | 0xC00u);
+    hk2_weapons_show(hk2.unit);   /* rel029a item 11 */
     hk2_unit_place(hk2.unit, lead);
     hk2.st = HK2_ACTIVE, hk2.ons++;
     wlog("hunk2: ACTIVE: Hunk (unit %08x, flags %08x, kind %u) holds slot field 1 next to the lead (unit %08x); the story's partner (unit %08x, flags %08x) now has slot field 2", (unsigned)hk2.unit,
@@ -212,7 +260,11 @@ static void hk2_deactivate(const char *why)
     if (hu && hk2_listed(hu)) {
         wr32(hu + 0xE2C, HK2_SLOT_PARKED);
         wr32(hu + 0xC, rd32(hu + 0xC) & ~0xC00u);
+        hk2_weapons_hide(hu);   /* rel029a item 11 */
+        capture_release_unit(hu);   /* rel029a: the parked Hunk must not stay a taken-over (kind 1) unit that blocks the action manager for the lead ("the last door Jill cannot open" after the rejoin) */
     }
+    if (pa && hk2_listed(pa) && hk2.pkind) wr32(pa + 0xE30, hk2.pkind);
+    hk2.pkind = 0;
     if (pa && hk2_listed(pa)) wr32(pa + 0xE2C, HK2_SLOT_ACTIVE);
     hk2.st = HK2_MADE, hk2.offs++, hk2.hidden = 0;
 
@@ -241,6 +293,43 @@ static int hk2_env_off(void)
 }
 int hunk2_covers(void) { return hk2.enabled && hk2.autotrig && !hk2.broken && !hk2_env_off() && hk2_sig_check() && hk2_gate(); }
 
+/* ---- rel029a: the Guest Cabin (2-2, 91020200). In the stock game Parker waits (ThinkOff) in the dining room, a stage of his own 4300 units away, while Jill explores the cabin alone; the story's
+ * `gouryuu` zone then starts the reunion demo demo\d0\22_048_0 (22_04_event_s103_ep n22 -> n9) which places Parker (the unit the story registers by his DTI, PcsMainSetCharacter) and sets scenario flag
+ * 8739 (n2). 0.2.0 wrote the persisted HUNK class into slot 1 for the whole section: there was NO Parker unit at all, the reunion had nobody to meet (issue #3: "Parker does not appear in the dining
+ * room", softlock). Now, in an offline split game, the second human is Hunk only for the solo part: Parker stays a real unit, switched off like the story's FsmSetEnablePartner(0) does (update + draw bits),
+ * which wakes the mid-section Hunk of rel028d (the partner is off); the reunion demo (or scenario flag 8739) switches Parker on again and Hunk is parked: the second human is Parker from the demo on. */
+#define HK2_AREA_22 0x91020200u
+#define HK2_FLAG_REUNION 8739u
+#define HK2_FLAGGET 0x721E30u
+static int hk2_flag(uint32_t id)   /* the scenario flag, also without the story hooks (an offline split game installs none); -1 = unknown */
+{
+    int v = flag_get(id);
+    if (v >= 0) return v;
+    uint32_t mgr = rd32(WH_FLAGMGR_PTR);
+    static const uint8_t sig[8] = {0x56, 0x8B, 0xF1, 0x57, 0x85, 0xF6, 0x74, 0x05};
+    if (!mgr) return -1;
+    for (unsigned k = 0; k < 8; k++)
+        if (rd8(HK2_FLAGGET + k) != sig[k]) return -1;
+    return (int)(((flagget_fn)(uintptr_t)HK2_FLAGGET)((void *)(uintptr_t)mgr, id) & 0xFF);
+}
+extern int split_demo_running(const char *sub);
+static volatile uint32_t hk2_sect_area, hk2_sect_new;   /* written by the barrier thread without a lock, read by the pass */
+void world_hunk_section(unsigned area)   /* rolebarrier1_game.c sect_start: the section of an offline split game that just started (0 = not an offline split game / back at the title) */
+{
+    hk2_sect_area = area;
+    hk2_sect_new = 1;
+    wlog("hunk2: section %08x started in %s", (unsigned)area, area ? "an offline split game" : "a session / not a split game");
+}
+/* is Parker's solo part of 2-2 on (offline split game)? */
+static int hk2_p22_solo(void)
+{
+    if (hk2.p22_area != HK2_AREA_22 || net1_session_active() || !menu_split_armed() || !hk2.enabled || hk2.broken || hk2_env_off() || !hk2_sig_check()) return 0;
+    if (split_demo_running("22_048_0")) hk2.p22_since_seen = 1;
+    if (hk2.p22_since_seen) return 0;
+    int f = hk2_flag(HK2_FLAG_REUNION);
+    return f == 0;   /* unknown (-1) = not touched: the old 0.2.8 behaviour cannot be told apart, so no Hunk */
+}
+
 /* once per pass (model lock held), from world_frame; also right after the story's partner action */
 static void hk2_pass(uint32_t now)
 {
@@ -262,6 +351,32 @@ static void hk2_pass(uint32_t now)
     if (hk2.st == HK2_ACTIVE) partner = hk2.partner;
     else wh_player_by_slot(&MEM, 1, &partner);
     if (partner == hk2.unit) partner = 0;
+    if (hk2_sect_new) {
+        hk2_sect_new = 0;
+        if (hk2.p22_area != hk2_sect_area) hk2.p22_area = hk2_sect_area, hk2.p22_since_seen = 0, hk2.p22_off = 0;
+    }
+    {   /* rel029a: 2-2: Parker is "away" until the reunion: his bits are cleared like FsmSetEnablePartner(0) does, set again when the reunion starts */
+        int solo22 = hk2_p22_solo();
+        uint32_t pu = partner;
+        if (solo22 && pu && !hk2.p22_off && hk2_gameplay_view()) {
+            uint32_t l0 = 0;
+            wh_player_by_slot(&MEM, 0, &l0);
+            if (l0 && bg_unit_placed(l0) && bg_unit_placed(pu)) {
+                wr32(pu + 0xC, rd32(pu + 0xC) & ~S1_UNIT_ON);
+                hk2.p22_off = pu;
+                hk2.said = 1, said_p22_log(pu);
+            }
+        } else if (!solo22 && hk2.p22_off) {
+            uint32_t po = hk2.p22_off;
+            hk2.p22_off = 0;
+            if (hk2_listed(po)) {
+                wr32(po + 0xC, rd32(po + 0xC) | S1_UNIT_ON);
+                wlog("hunk2: 2-2: the reunion has started: Parker (unit %08x) is switched on again (flags %08x), Hunk steps out", (unsigned)po, (unsigned)rd32(po + 0xC));
+                hk2.said = 0;
+            }
+        }
+        if (hk2.p22_off && !hk2_listed(hk2.p22_off)) hk2.p22_off = 0;
+    }
     int said = hk2.said;
     hk2.said = -1;
     if (s1_unit_step(&hk2.s1, partner, partner ? rd32(partner + 0xC) : 0, said, now) && hk2.s1.off)
@@ -288,6 +403,11 @@ static void hk2_pass(uint32_t now)
     uint32_t lead = 0;
     wh_player_by_slot(&MEM, 0, &lead);
     if (!lead || !bg_unit_placed(lead)) return;
+    if (hk2.st == HK2_ACTIVE && hk2.partner && hk2_listed(hk2.partner) && rd32(hk2.partner + 0xE30) != 2u) {   /* rel029a: the story gives the switched-off partner kind 1 back (ThinkOff end of a scene, setKind caller 0x770AEF, seen after the first door of 1-3): the action manager would stop for Hunk again */
+        static int said_kind;
+        if (said_kind++ < 6) wlog("hunk2: the story set kind %u on the switched-off partner (unit %08x): kind 2 again", (unsigned)rd32(hk2.partner + 0xE30), (unsigned)hk2.partner);
+        wr32(hk2.partner + 0xE30, 2u);
+    }
     if (hk2.st == HK2_ACTIVE) {   /* a cutscene shows no extra man: the draw bit is off for its length */
         int gv = hk2_gameplay_view();
         if (!gv && !hk2.hidden) wr32(hk2.unit + 0xC, rd32(hk2.unit + 0xC) & ~0x800u), hk2.hidden = 1;
@@ -330,6 +450,7 @@ static void hk2_cmd(const char *a2, const char *a3, char *out, int size)
     else if (!strcmp(a2, "enable") && (a3[0] == '0' || a3[0] == '1')) hk2.enabled = a3[0] == '1';
     else if (!strcmp(a2, "auto") && (a3[0] == '0' || a3[0] == '1')) hk2.autotrig = a3[0] == '1';
     else if (!strcmp(a2, "net") && (a3[0] == '0' || a3[0] == '1')) hk2.net = a3[0] == '1';
+    else if (!strcmp(a2, "p22")) world_hunk_section((unsigned)strtoul(a3[0] ? a3 : "0", NULL, 16));   /* LAB: as if an offline split game had started this section (91020200 = the 2-2 solo part of Hunk) */
     else if (!strcmp(a2, "resets1")) memset(&hk2.s1, 0, sizeof hk2.s1), hk2.clear_unit = 0;   /* LAB: forget that the partner was ever seen on (a level that starts with him off) */
 
 

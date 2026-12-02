@@ -737,7 +737,27 @@ static void test_heading(void)
         p1_rx_packet(&r, 100, &pk, 1);
         p1_rx_tick(&r, 100, 1, 0);
         CHECK(sk.n >= 1);
-        CHECK(sk.n >= 1 && (fr == CP_PAD_FRAME_WORLD ? sk.rec[sk.n - 1].rx == -12345 : sk.rec[sk.n - 1].rx == 777));
+        CHECK(sk.n >= 1 && sk.rec[sk.n - 1].rx == -12345);   /* rel029a: a pad-frame sender whose right stick is neutral gets the loop's command too (item 10) */
+    }
+    /* rel029a (item 10): a pad-frame sender who is turning (his right stick well outside the dead zone) is replayed as he turned; the loop only fills the neutral stick */
+    {
+        static Sink sk;
+        memset(&sk, 0, sizeof sk);
+        p1_rx r;
+        p1_rx_init(&r, NULL, (p1_sink){sink_push, &sk, cam0});
+        r.rot_rx = -12345;
+        cp_pad pk;
+        memset(&pk, 0, sizeof pk);
+        pk.pid = 1, pk.epoch = 1, pk.seq = 1, pk.t_ms = 100, pk.count = 1, pk.frame = CP_PAD_FRAME_PAD, pk.rec[0].ly = 20000, pk.rec[0].rx = 15000;
+        p1_rx_packet(&r, 100, &pk, 1);
+        p1_rx_tick(&r, 100, 1, 0);
+        CHECK(sk.n >= 1 && sk.rec[sk.n - 1].rx == 15000 && r.st.pad_heading == 0);
+        r.rot_rx = 0;
+        pk.seq = 2, pk.rec[0].rx = 777;
+        p1_rx_packet(&r, 200, &pk, 1);
+        p1_rx_tick(&r, 200, 1, 0);
+        CHECK(sk.n >= 1 && sk.rec[sk.n - 1].rx == 777);   /* no command: the stick is passed as it is */
+        CHECK(p1_heading_cmd_dead(0.0f, 6.0f, P1_HEAD_PAD_DEAD, &(float){0}) == 0 && p1_heading_cmd_dead(0.0f, 9.0f, P1_HEAD_PAD_DEAD, &(float){0}) != 0);
     }
     p1_rx rr;
     p1_rx_init(&rr, NULL, (p1_sink){0, 0, 0});

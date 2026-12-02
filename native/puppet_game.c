@@ -227,7 +227,7 @@ static uint32_t g_cam_found, g_cam_slot, g_cam_missing, g_frame_learn;
 static int g_frame_mode = 2, g_frame_have;
 static float g_frame_est;
 static int g_face_loop = 1;   /* LAB `net pad set faceloop 0|1`: the heading loop toward the sender's facing yaw (world-frame / keyboard-mouse senders) */
-static uint32_t g_face_turns, g_face_passes;
+static uint32_t g_face_turns, g_face_passes, g_face_snaps;
 static float g_face_err;
 static int unit_qyaw(unsigned unit, float *deg)   /* the unit quaternion's yaw in degrees (+0x50: x y z w; 2 * atan2(y, w)); 0 = the quaternion is not a plain yaw */
 {
@@ -702,8 +702,29 @@ void puppet_frame(void)
     {   /* rel028c: the heading loop of a world-frame (keyboard / mouse) sender: the puppet's own right stick toward the sender's facing yaw */
         float cur = 0, e = 0;
         int16_t cmd = 0;
-        if (g_face_loop && g_rx.frame == CP_PAD_FRAME_WORLD && g_rx.face_valid && g_rx.mode == P1_MODE_RUN && g_rx.link == P1_LINK_LIVE && pup && !pup_off && unit_qyaw(pup, &cur))
-            cmd = p1_heading_cmd(cur, g_rx.face_yaw, &e), g_face_err = e, g_face_passes++;
+        if (g_face_loop && g_rx.face_valid && g_rx.mode == P1_MODE_RUN && g_rx.link == P1_LINK_LIVE && pup && !pup_off && unit_qyaw(pup, &cur)) {
+            int padf = g_rx.frame != CP_PAD_FRAME_WORLD;   /* rel029a (item 10): the loop also runs for a gamepad sender (wider dead band, only while his right stick is neutral: puppet1.c push_rec) */
+            cmd = p1_heading_cmd_dead(cur, g_rx.face_yaw, padf ? P1_HEAD_PAD_DEAD : P1_HEAD_DEAD, &e), g_face_err = e, g_face_passes++;
+            /* the snap: a heading that the loop cannot bring back (a state that does not read the stick) or a teleport (the story / a zone put the partner somewhere else, facing another way) is written
+             * into the puppet's quaternion at once (a plain yaw quaternion, written the way the lab `wf` does: it stays, live 2026-12-02) */
+            static DWORD big_since, turn_seen;
+            if (g_rx.have_latest && abs((int)g_rx.latest.rx) >= P1_HEAD_PAD_NEUTRAL) turn_seen = now ? now : 1u;   /* the sender's own turn is in progress: his STATE facing lags behind it, no snap */
+            if (fabsf(e) > P1_HEAD_SNAP_DEG && (!turn_seen || (int32_t)(now - turn_seen) > 1500)) {
+                if (!big_since) big_since = now ? now : 1u;   /* (not `now | 1`: that is up to 1 ms ahead of now and the unsigned age wrapped to 4 billion: every pass snapped, live r29p9) */
+            } else big_since = 0;
+            int turning = turn_seen && (int32_t)(now - turn_seen) <= 1500;
+            /* a teleport snaps only when it is a real jump (the position correction teleports small drifts too: live r29p7, a sliding spot made 7 teleports in a second and every one snapped the heading back to a
+             * STATE facing that lagged behind the sender's turn) and the sender is not turning */
+            int tp_snap = g_tp_this_pass && g_last_corr.err_xz > 150.0f && fabsf(e) > 20.0f && !turning;
+            if (tp_snap || (big_since && (int32_t)(now - big_since) > (int32_t)P1_HEAD_SNAP_MS)) {
+                float h = g_rx.face_yaw * 0.01745329252f * 0.5f;
+                DWORD bs_age = big_since ? (DWORD)(now - big_since) : 0, ts_age = turn_seen ? (DWORD)(now - turn_seen) : 0;
+                wrf(pup + 0x50, 0.0f), wrf(pup + 0x54, sinf(h)), wrf(pup + 0x58, 0.0f), wrf(pup + 0x5C, cosf(h));
+                g_face_snaps++, big_since = 0, cmd = 0;
+                if (g_face_snaps <= 12) r1_log("puppet: heading snap %u: the partner's puppet %08x turned from %.1f to %.1f degrees (%s; error above the limit for %lu ms, the sender's last turn %lu ms ago, his stick rx %d, pass %lu, corr err %.0f)", g_face_snaps, pup, (double)cur, (double)g_rx.face_yaw,
+                                               tp_snap ? "after a teleport" : "the stick loop did not bring it back", (unsigned long)bs_age, (unsigned long)ts_age, (int)g_rx.latest.rx, (unsigned long)now, (double)g_last_corr.err_xz);
+            }
+        }
         if (cmd) g_face_turns++;
         g_rx.rot_rx = cmd;
     }
@@ -779,8 +800,8 @@ void puppet_cmd(const char *arg, char *out, int size)
             snprintf(c + n, sizeof c - n, " | kbm: records %u shots %u reload %u knife %u wchg %u sub %u face %u (act %d face %d), the copy started reload %u knife %u wchg %u sub %u, puppet camera found %u by slot %u missing %u (camsrc %d), frame %s %.0f deg (learn steps %u)", g_kb_records, g_kb_shots, g_kb_reload, g_kb_knife, g_kb_wchg, g_kb_sub, g_kb_face, g_kb_actions, g_kb_facing, g_cp_reload, g_cp_knife, g_cp_wchg, g_cp_sub, g_cam_found, g_cam_slot, g_cam_missing, g_cam_force,
                      g_frame_mode == 2 ? "heading" : g_frame_mode ? "learned" : "camera", g_frame_have ? (double)(g_frame_est * 57.29578f) : 0.0, g_frame_learn);
             n = strlen(c);
-            snprintf(c + n, sizeof c - n, " | facing loop %s: partner's facing %s %.1f deg, passes %u turning %u, last error %.1f deg, command %d", g_face_loop ? "on" : "off", g_rx.face_valid ? "valid" : "none", (double)g_rx.face_yaw,
-                     g_face_passes, g_face_turns, (double)g_face_err, (int)g_rx.rot_rx);
+            snprintf(c + n, sizeof c - n, " | facing loop %s: partner's facing %s %.1f deg, passes %u turning %u snaps %u, last error %.1f deg, command %d", g_face_loop ? "on" : "off", g_rx.face_valid ? "valid" : "none", (double)g_rx.face_yaw,
+                     g_face_passes, g_face_turns, g_face_snaps, (double)g_face_err, (int)g_rx.rot_rx);
             n = strlen(c);
             snprintf(c + n, sizeof c - n, " | kbm Genesis passes sent as LB: %u", g_kb_gen);
         }

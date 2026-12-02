@@ -119,16 +119,20 @@ static unsigned g_mgr_calls;
  * (live: the cursor ran to the last row, Esc went back to the title screen). Its update is frozen too while the lobby is open or just closed. */
 static void *g_mgr_this;                   /* rev1 live 15: the title menu manager object (its [+0x68] = the uSaveFlowHD runner of the title's save reads) */
 static unsigned g_mgr_tick;
+static int gate_blocks_confirm(unsigned s);
 static void __attribute__((fastcall)) hook_mgr_vf8(void *self)
 {
     g_mgr_calls++;
     g_mgr_this = self, g_mgr_tick = GetTickCount();
-    if (!g_open && !g_closing) orig_mgr_vf8(self);
+    if (!g_open && !g_closing && !gate_blocks_confirm(g_gm_this)) orig_mgr_vf8(self);
 }
 /* rev1 live 15 (rolebarrier1_game.c, the guest's title save read): the title menu manager updated within the last 2 s, else 0 */
 unsigned menu_title_mgr(void) { return g_mgr_this && GetTickCount() - g_mgr_tick < 2000u ? (unsigned)(uintptr_t)g_mgr_this : 0; }
 
-/* ---------------------------------------------------------------- the native row (stage 6c)
+/* ---------------------------------------------------------------- the native row (stage 6c; moved to the Campaign page in 0.2.9)
+ * 0.2.9: the row stands on the CAMPAIGN page (Continue / Load Game / New Game, the rows of Title messages 0x12 / 0x13 / 0x10 and, after a clear, 0x11 / 0x14), after the game's own
+ * rows, no longer on the main page. Both pages are built by the same page class with the same AddItem; the Campaign page is recognised by its label ids (all in 0x10..0x14, New Game
+ * among them), the main page by 8 / 9 / 10 (it gets no row any more).
  * The main page is built by the title menu manager with three calls of the page's AddItem (0x82A590: label message, bank, help message, bank, flags; the labels are the Title
  * messages 8 / 9 / 10 = menu_campaign / menu_coopmode / menu_option, bank 6) and keeps its rows in `row[count] = &record[count]` (+0x9B8), the text ids at +0x41C / +0x480. The 3DS
  * build had a fourth row "menu_gamestart" (Title message 11, help 15 "memo_gamestart"): both strings are "Invalid Message" in every language. This code (1) puts our label / help text
@@ -193,23 +197,42 @@ static int wrfm(unsigned a, float f)
  * the new row gets the next place. */
 static void native_row_place(unsigned s, int idx)
 {
-    unsigned n0 = rd32(s + 0xA64), n1 = rd32(s + 0xA64 + 8), nn = rd32(s + 0xA64 + 8 * (unsigned)idx);
-    if (!n0 || !n1 || !nn) {
-        r1_log("menu: native row: the row nodes are not there (%08x %08x %08x): not placed", n0, n1, nn);
+    /* 0.2.9: the row goes below the LAST stock row (idx - 1) with the page's own spacing (two stock rows or more; one row, the Campaign page without a save: 30 units) */
+    unsigned np = idx >= 1 ? rd32(s + 0xA64 + 8 * (unsigned)(idx - 1)) : 0, nq = idx >= 2 ? rd32(s + 0xA64 + 8 * (unsigned)(idx - 2)) : 0, nn = rd32(s + 0xA64 + 8 * (unsigned)idx);
+    if (!np || (idx >= 2 && !nq) || !nn) {
+        r1_log("menu: native row: the row nodes are not there (%08x %08x %08x): not placed", np, nq, nn);
         return;
     }
-    float x = rdfm(n0 + 0x40), y0 = rdfm(n0 + 0x44), y1 = rdfm(n1 + 0x44), y = y0 + (y1 - y0) * (float)idx;
+    float x = rdfm(np + 0x40), yp = rdfm(np + 0x44), sp = idx >= 2 ? yp - rdfm(nq + 0x44) : 30.0f, y = yp + sp;
+    if (sp < 5.0f || sp > 100.0f) sp = 30.0f, y = yp + sp;   /* (a page whose rows were not laid out yet: the usual spacing) */
     wrfm(nn + 0x40, x), wrfm(nn + 0x44, y), wrfm(nn + 0xA0, x), wrfm(nn + 0xA4, y);
-    r1_log("menu: native row placed at (%.0f, %.0f) (first row (%.0f, %.0f), spacing %.0f)", x, y, x, y0, y1 - y0);
+    r1_log("menu: native row placed at (%.0f, %.0f) (last stock row (%.0f, %.0f), spacing %.0f)", x, y, x, yp, sp);
 }
 
-/* the main page, every time it was (re)built: three rows with the label ids 8 / 9 / 10 (live: the page object stays, but its builder runs again after a visit to another page and resets
- * the count to three, so this is not once per object: the count of three IS the condition, four means the row is there) */
+/* the Campaign page: every label id of its stock rows is one of Continue 0x12, Load Game 0x13, New Game 0x10, New Game+ 0x11, Select outfit 0x14 (the page builder at 0x83DA60), New Game always there */
+#define CAMP_LABEL_NEW 0x10
+#define CAMP_LABEL_CONTINUE 0x12
+#define CAMP_LABEL_LOAD 0x13
+#define CAMP_LABEL_NGPLUS 0x11
+#define CAMP_LABEL_OUTFIT 0x14
+static int camp_page(unsigned s)
+{
+    int n = (int)rd32(s + GM_COUNT), has_new = 0;
+    if ((int)rd32(s + GM_TYPE) != 0 || n < 1 || n > 5) return 0;
+    for (int i = 0; i < n; i++) {
+        unsigned id = rd32(s + 0x41C + 4 * (unsigned)i);
+        if (id < CAMP_LABEL_NEW || id > CAMP_LABEL_OUTFIT) return 0;
+        if (id == CAMP_LABEL_NEW) has_new = 1;
+    }
+    return has_new;
+}
+
+/* the Campaign page, every time it was (re)built (live: the page's builder runs again after a visit to another page and resets the count to the stock rows, so this is not once per
+ * object: a page whose stock rows are all Campaign labels IS the condition; with our row in it the last label id is MSG_LABEL, which is no Campaign label, so it is not added twice) */
 static void native_row_try(unsigned s)
 {
     if (!g_row_enabled) return;
-    if ((int)rd32(s + GM_TYPE) != 0 || (int)rd32(s + GM_COUNT) != 3) return;
-    if (rd32(s + 0x41C) != 8 || rd32(s + 0x420) != 9 || rd32(s + 0x424) != 10) return;
+    if (!camp_page(s)) return;
     unsigned sg = rd32(g_sgui_ptr_va), res = sg ? rd32(sg + 0x108 + 4 * TITLE_BANK) : 0, tab = res ? rd32(res + 0x98) : 0, n = res ? rd32(res + 0x88) : 0;
     if (!tab || n <= MSG_HELP) {
         static int said;
@@ -230,7 +253,7 @@ static void native_row_try(unsigned s)
     native_row_place(s, g_row_index);
     g_row_page = s;
     g_row_adds++;
-    r1_log("menu: native row added to the main page %08x (state %d, items now %d): label \"%s\", help \"%s\"", s, state, (int)rd32(s + GM_COUNT), g_row_label, g_row_help);
+    r1_log("menu: native row added to the Campaign page %08x (state %d, items now %d): label \"%s\", help \"%s\"", s, state, (int)rd32(s + GM_COUNT), g_row_label, g_row_help);
 }
 
 static void strip_show(int kind, const char *name, unsigned ms);
@@ -254,28 +277,78 @@ static int ready_gate(int *flags, char *peer, size_t psize)
     if (peer && psize) snprintf(peer, psize, "%s", in.peer_name);
     return 1;
 }
-#define LABEL_CAMPAIGN 8            /* Title message "menu_campaign": the main page's first row */
+/* 0.2.9: the gate holds the STORY START rows of the Campaign page (Continue / Load Game / New Game / New Game+), no longer the main page's Campaign row: the lobby (host / join / Ready)
+ * now stands inside the Campaign page, so the player must be able to enter it while a link runs. Select outfit and the Co-Op row are no story start. */
+static int camp_story_row(unsigned id) { return id == CAMP_LABEL_CONTINUE || id == CAMP_LABEL_LOAD || id == CAMP_LABEL_NEW || id == CAMP_LABEL_NGPLUS; }
+
+/* 0.2.9: the page object that got the row still shows it: its last row (index g_row_index, the page's own count minus one) carries our label id. A page object that was rebuilt or reused
+ * for another page (or a rebuild that has not re-added the row yet) never opens the lobby by mistake. */
+static int row_here(unsigned s)
+{
+    return g_row_enabled && s == g_row_page && g_row_index >= 1 && g_row_index <= 7 && (int)rd32(s + GM_COUNT) == g_row_index + 1 && rd32(s + 0x41C + 4 * (unsigned)g_row_index) == MSG_LABEL;
+}
+
+/* 0.2.9 (found live: the gate in the decide handler does not see every story start): New Game with an autosave opens the game's "the autosave will be lost" question and then the
+ * difficulty page WITHOUT the decide handler (no hook_act call), so the host could start the story alone while the partner is in the room and not ready. While the Ready gate
+ * holds (a link runs, the session has not started) and the cursor stands on a story row of the Campaign page, the confirm key (Enter) or button (A of pad 1 / 2) freezes the page
+ * and the page manager for that frame (like the open lobby does) and the strip says what is missing. The mouse is not covered here (its click goes through the decide handler). */
+static int key_down(int vk, int fg);
+static int in_foreground(void);
+static int gate_blocks_confirm(unsigned s)
+{
+    if (!g_installed || g_disabled || g_hold || g_open || !s) return 0;
+    if ((int)rd32(s + GM_STATE) != g_idle_state || !(row_here(s) || camp_page(s))) return 0;
+    int cur = (int)rd32(s + GM_CURSOR);
+    if (cur < 0 || cur >= 8 || !camp_story_row(rd32(s + 0x41C + 4 * (unsigned)cur))) return 0;
+    int confirm = key_down(VK_RETURN, in_foreground());
+    for (int u = 0; u < 2 && !confirm; u++) {
+        XINPUT_GAMEPAD gp;
+        memset(&gp, 0, sizeof gp);
+        if (testmode_pad_peek(u, &gp) && (gp.wButtons & XINPUT_GAMEPAD_A)) confirm = 1;
+    }
+    if (!confirm) return 0;
+    int f = 0;
+    char peer[40];
+    if (!ready_gate(&f, peer, sizeof peer)) return 0;
+    unsigned now = GetTickCount();
+    g_gate_holds++;
+    g_strip_flags = f;
+    strip_show(L1G_READY_GATE, peer, 7000);
+    if (now - g_gate_logged > 2000)
+        g_gate_logged = now, r1_log("menu: ready gate: the confirm on a story row is held until both players are ready (%s, %s, this PC %s, partner %s)", (f & L1GF_HOST) ? "host" : "guest",
+                                    (f & L1GF_CONNECTED) ? "connected" : "no partner yet", (f & L1GF_READY) ? "ready" : "not ready", (f & L1GF_PEER_READY) ? "ready" : "not ready");
+    return 1;
+}
 
 static unsigned __attribute__((fastcall)) hook_act(void *page, void *edx, unsigned cancel, unsigned mouse)
 {
     unsigned s = (unsigned)(size_t)page;
-    if (g_row_enabled && s == g_row_page && (cancel & 0xFF) == 0 && (int)rd32(s + GM_STATE) == g_idle_state && (int)rd32(s + GM_CURSOR) == g_row_index && !g_open && !g_closing) {
+    {   /* 0.2.9: the first decides of a session in the log (what page, row and rule the gate saw: tester logs of a "held / not held" question) */
+        static int said;
+        if (said < 40 && (cancel & 0xFF) == 0) {
+            int cur = (int)rd32(s + GM_CURSOR);
+            said++;
+            r1_log("menu: decide page %08x state %d cursor %d count %d label %u (row here %d, Campaign page %d, hold %d)", s, (int)rd32(s + GM_STATE), cur, (int)rd32(s + GM_COUNT),
+                   cur >= 0 && cur < 8 ? rd32(s + 0x41C + 4 * (unsigned)cur) : 0u, row_here(s), camp_page(s), g_hold);
+        }
+    }
+    if (row_here(s) && (cancel & 0xFF) == 0 && (int)rd32(s + GM_STATE) == g_idle_state && (int)rd32(s + GM_CURSOR) == g_row_index && !g_open && !g_closing) {
         g_row_acts++;
         r1_log("menu: native row decided (%s): lobby opens", (mouse & 0xFF) ? "mouse" : "key / pad");
         open_lobby();
         return 1;   /* handled: the page stays in its waiting state, the stock manager sees nothing */
     }
-    /* ready1: the ready gate on the Campaign row of the main page (its rows are the Title messages 8 / 9 / 10, with or without the native row) */
-    if (!g_hold && (cancel & 0xFF) == 0 && (int)rd32(s + GM_STATE) == g_idle_state && rd32(s + 0x41C) == LABEL_CAMPAIGN && rd32(s + 0x420) == 9 && rd32(s + 0x424) == 10) {
+    /* ready1: the ready gate on the story rows of the Campaign page (0.2.9; before, the main page's Campaign row) */
+    if (!g_hold && (cancel & 0xFF) == 0 && (int)rd32(s + GM_STATE) == g_idle_state && (row_here(s) || camp_page(s))) {
         int cur = (int)rd32(s + GM_CURSOR), f = 0;
         char peer[40];
-        if (cur >= 0 && cur < 8 && rd32(s + 0x41C + 4 * (unsigned)cur) == LABEL_CAMPAIGN && ready_gate(&f, peer, sizeof peer)) {
+        if (cur >= 0 && cur < 8 && camp_story_row(rd32(s + 0x41C + 4 * (unsigned)cur)) && ready_gate(&f, peer, sizeof peer)) {
             unsigned now = GetTickCount();
             g_gate_holds++;
             g_strip_flags = f;
             strip_show(L1G_READY_GATE, peer, 7000);
             if (now - g_gate_logged > 2000)
-                g_gate_logged = now, r1_log("menu: ready gate: Campaign is held until both players are ready (%s, %s, this PC %s, partner %s)", (f & L1GF_HOST) ? "host" : "guest",
+                g_gate_logged = now, r1_log("menu: ready gate: the story start (Continue / Load / New Game) is held until both players are ready (%s, %s, this PC %s, partner %s)", (f & L1GF_HOST) ? "host" : "guest",
                                             (f & L1GF_CONNECTED) ? "connected" : "no partner yet", (f & L1GF_READY) ? "ready" : "not ready", (f & L1GF_PEER_READY) ? "ready" : "not ready");
             return 1;
         }
@@ -320,7 +393,7 @@ static int install_act_detour(void)
 static void __attribute__((fastcall)) hook_vf8(void *self)
 {
     native_row_try((unsigned)self);   /* before the stock update: the row must exist when the page lays its list out */
-    if (!g_open && !g_closing && !(g_hold && !g_act_tramp)) orig_vf8(self);   /* lobby open (or just closed, keys still down): frozen; the guest hold without the decide detour freezes too */
+    if (!g_open && !g_closing && !(g_hold && !g_act_tramp) && !gate_blocks_confirm((unsigned)(size_t)self)) orig_vf8(self);   /* lobby open (or just closed, keys still down): frozen; the guest hold without the decide detour freezes too */
     unsigned s = (unsigned)self;
     g_gm_this = s;
     g_gm_state = (int)rd32(s + GM_STATE);
