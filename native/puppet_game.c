@@ -126,8 +126,28 @@ static void trace_unit(char *o, size_t cap, unsigned u)
 }
 static uint32_t g_trace_until;
 static char g_trace_sig[2][160];
+/* 0.3.0 LAB `net pad aimlog <ms>`: every 100 ms one line with both humans' vertical aim numbers (processed right stick Y, aim point Y, the current weapon's barrel pitch in degrees, the aim pose's layer 1 frame) */
+static uint32_t g_aimlog_until, g_aimlog_last;
+static void aim_numbers(unsigned u, float *roty, float *apy, float *pitch, float *l1f, unsigned *aim)
+{
+    unsigned pack = rd32(u + 0xFE8), cur = pack ? rd32(pack + 0xD4) : 0xF, wp = pack && cur < 12 ? rd32(pack + 4 + 4 * cur) : 0;
+    float by = wp ? rdf(wp + 0xC4) : 0.0f;
+    *roty = rdf(u + 0x1144), *apy = rdf(u + 0x114C), *pitch = by > -1.0f && by < 1.0f ? asinf(by) * 57.29578f : 0.0f, *l1f = rdf(u + 0x2D0 + 0x140 + 0x4C), *aim = rd8(u + 0x1151);
+}
+static void aimlog_pass(unsigned own, unsigned pup, DWORD now)
+{
+    if ((int32_t)(g_aimlog_until - now) <= 0 || (int32_t)(now - g_aimlog_last) < 100) return;
+    g_aimlog_last = now;
+    float a[4], b[4];
+    unsigned aa = 0, ba = 0;
+    memset(a, 0, sizeof a), memset(b, 0, sizeof b);
+    if (own) aim_numbers(own, &a[0], &a[1], &a[2], &a[3], &aa);
+    if (pup) aim_numbers(pup, &b[0], &b[1], &b[2], &b[3], &ba);
+    r1_log("aimlog OWN aim %u rotY %.3f aimptY %.3f pitch %.1f L1 %.1f | PUP aim %u rotY %.3f aimptY %.3f pitch %.1f L1 %.1f", aa, (double)a[0], (double)a[1], (double)a[2], (double)a[3], ba, (double)b[0], (double)b[1], (double)b[2], (double)b[3]);
+}
 static void trace_pass(unsigned own, unsigned pup, DWORD now)
 {
+    aimlog_pass(own, pup, now);
     if ((int32_t)(g_trace_until - now) <= 0) return;
     unsigned us[2] = {own, pup};
     for (int k = 0; k < 2; k++) {
@@ -275,6 +295,7 @@ static int cam_lookup(float *yaw)
 /* the sender: a keyboard / mouse player (the engine's keyboard mode, sGamePad +0x874) sends what his human DOES: the world move (the position change of the pass,
  * full length while it moves), aim (+0x1151), the shot pulse (+0x1590 bit 0, held 150 ms so that one numbered record carries it), run (+0x1150 -> left stick click). */
 static uint32_t g_cp_reload, g_cp_knife, g_cp_wchg, g_cp_sub;   /* the copy's own state starts (receiver side) */
+static uint32_t g_kb_ry;   /* 0.3.0: records that carried the sender's vertical aim */
 static uint32_t g_kb_records, g_kb_shots, g_kb_reload, g_kb_knife, g_kb_wchg, g_kb_sub, g_kb_face, g_kb_gen;
 static int g_kb_actions = 1, g_kb_facing = 0;   /* LAB `net pad set kbact|kbface 0|1`: the action pulses / the aim facing vector (mouse look; OFF by default: unproven, and R1 failed twice with it on) of a keyboard / mouse sender */
 /* fix024 (owner: the partner's copy must PLAY the keyboard / mouse player's motions): the sender's upper-body state tells what he does. The classes are the stock Upper:: states
@@ -302,7 +323,13 @@ static int kbm_record(unsigned own, uint32_t now, cp_pad_rec *out)
     }
     memcpy(prev, cur, sizeof cur), prev_unit = own;
     int aim = rd8(own + 0x1151) != 0;
-    if (aim) out->lt = 255;
+    if (aim) {
+        out->lt = 255;
+        /* 0.3.0 (owner: the partner's vertical aim): his human's processed right stick Y (unit +0x1144: the mouse's Y included, after the engine's own dead zone and curve) goes as ry; the
+         * puppet's own pad path turns it back into the same value and pitches the aim pose (a gamepad sender's replay always did) */
+        float ry = rdf(own + 0x1144);
+        if (isfinite(ry)) out->ry = p1_ry_from_rot(ry), g_kb_ry += out->ry != 0;
+    }
     {   /* rel028c (A2): a keyboard / mouse player scanning with the Genesis is in GenesisAimState; the copy of a pad sender gets there with LB (scheme 0) and showed plain AimState here */
         unsigned gst = rd32(own + 0xF80);
         char gcn[64];
@@ -803,7 +830,7 @@ void puppet_cmd(const char *arg, char *out, int size)
             snprintf(c + n, sizeof c - n, " | facing loop %s: partner's facing %s %.1f deg, passes %u turning %u snaps %u, last error %.1f deg, command %d", g_face_loop ? "on" : "off", g_rx.face_valid ? "valid" : "none", (double)g_rx.face_yaw,
                      g_face_passes, g_face_turns, g_face_snaps, (double)g_face_err, (int)g_rx.rot_rx);
             n = strlen(c);
-            snprintf(c + n, sizeof c - n, " | kbm Genesis passes sent as LB: %u", g_kb_gen);
+            snprintf(c + n, sizeof c - n, " | kbm Genesis passes sent as LB: %u, vertical aim (ry) sent %u", g_kb_gen, g_kb_ry);
         }
         char gd[300], pd[320] = "";
         {
@@ -966,6 +993,10 @@ void puppet_cmd(const char *arg, char *out, int size)
         g_trace_until = GetTickCount() + (uint32_t)(ms > 0 ? ms : 0);
         g_trace_sig[0][0] = g_trace_sig[1][0] = 0;
         snprintf(out, (size_t)size, "ptrace for %d ms", ms);
+    } else if (!strcmp(sub, "aimlog")) {   /* 0.3.0 LAB: net pad aimlog <ms> */
+        int ms = atoi(rest);
+        g_aimlog_until = GetTickCount() + (uint32_t)(ms > 0 ? ms : 0);
+        snprintf(out, (size_t)size, "aimlog for %d ms (every 100 ms: both humans' rot Y / aim point Y / barrel pitch / aim pose frame)", ms);
     } else if (!strcmp(sub, "stall")) {
         int ms = atoi(rest);
         g_stall_until = GetTickCount() + (uint32_t)(ms > 0 ? ms : 0);

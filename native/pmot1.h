@@ -109,8 +109,14 @@ static inline int pm_needs_bank(uint16_t id) { return id != 0xFFFF && (id >> 8) 
  * states (Charge / Quint / Blow), 23-49 the Damage states (DamageSimpleState<..> x 21, DamageFootInjuryState x 2, DamageBrowState x 6: the hit reactions), 59 / 60 GetUpBackward / Forward). The tag on the wire is
  * 64 + index. The partner's blows on his puppet are dropped on this PC, so no reaction ever played there; the mirror plays the sender's motion. Dead states (50-58) stay with the downed rule. */
 #define PM_T_IDX_BASE 64
-static inline int pm_idx_mirrored(int idx) { return idx == 1 || (idx >= 17 && idx <= 49) || idx == 59 || idx == 60; }
-static inline int pm_tag_valid(unsigned tag) { return tag < PM_T_N || (tag >= PM_T_IDX_BASE && tag < PM_T_IDX_BASE + 64 && pm_idx_mirrored((int)(tag - PM_T_IDX_BASE))); }
+/* 0.3.0 (owner: ALL animations of the partner): every lower state that plays a motion of its own and that the puppet cannot enter from the partner's pad is mirrored by index: 1 item use, 7..16 the
+ * traversal states (ClimbWallLow / High, ClimbOver, JumpDown, JumpDownLow, JumpDownToWater, JumpAcross, ClimbLadder, WaterClimb, WaterClimbLadder: live N100 2026-12-02, a drop with the prompt = index 10,
+ * layer 0 motion 0x09 (the jump-out, ~250 units of root motion down) then 0x0B (the landing)), 17..19 dodge, 20..22 melee techs, 23..49 hit reactions, 59..61 get-up, 68..71 swim actions / throw / damage.
+ * Not here: 0 (the story's EventWait), 2..5 the waits and the walk (the puppet's own pad path), 6 AboutFace (DTI tag), 50..58 the dead states (the downed rule), 62..64 PickUp (DTI tags), 65..67 swimming
+ * (the pad path) */
+#define PM_IDX_MAX 72
+static inline int pm_idx_mirrored(int idx) { return idx == 1 || (idx >= 7 && idx <= 49) || (idx >= 59 && idx <= 61) || (idx >= 68 && idx <= 71); }
+static inline int pm_tag_valid(unsigned tag) { return tag < PM_T_N || (tag >= PM_T_IDX_BASE && tag < PM_T_IDX_BASE + PM_IDX_MAX && pm_idx_mirrored((int)(tag - PM_T_IDX_BASE))); }
 
 /* ---------------------------------------------------------------- the sender (the PC whose own human interacts) */
 typedef struct {

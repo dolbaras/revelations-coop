@@ -634,7 +634,7 @@ static volatile int ia_sw_own = 1;
  * (ia_story_other: seen "other alone" within IA_ST_FRESH ms and "own alone" not): his viewport shows the icon, his pad context presses it. Switch `cap ia zone 0|1` (LAB). */
 #define IA_ST_FRESH 300u
 static volatile int ia_sw_zone = 1;
-static volatile DWORD ia_st_t_own, ia_st_t_other;   /* last tick a zone had ONLY the own human's / ONLY the other human's class bit (before the alias) */
+static volatile DWORD ia_st_t_own, ia_st_t_other, ia_st_t_both;   /* last tick a zone had ONLY the own human's / ONLY the other human's class bit (before the alias) / BOTH humans' bits (0.3.0) */
 static volatile LONG ia_n_zone_calls, ia_n_zone_alias_own, ia_n_zone_alias_other, ia_n_zone_hit_own, ia_n_zone_hit_other, ia_n_zone_both;
 static volatile unsigned ia_zone_seen, ia_zone_ba, ia_zone_bb;   /* LAB: every class bit any zone result ever had, the two humans' class bits */
 static int ia_story_other_now(void)
@@ -862,6 +862,53 @@ static int ia_unit_other_any(void)   /* a registered command is held by the othe
     }
     return 0;
 }
+/* 0.3.0 (tester, issue #3: Episode 2-1, the ledge prompt of the scaffold scene 21_060_0 / "Jessica helps Chris up": the second human's press did nothing, lab-reproduced): a story prompt of a scene
+ * script (PcsStartACTriggerButton: a heap command with NO anchor, held by no unit, not an object's) goes to ONE human by the zone-time rule above. When BOTH humans stand in the story's zone (a zone check's
+ * result word carried both class bits by itself within IA_ST_FRESH ms) nothing made the SECOND human's context run: the central action update runs in the other human's context only when he operates
+ * something (the objects' table or a story prompt of his), and this prompt was nobody's. It is SHARED now: it stays in the list in both contexts (not hidden), it counts as something the other human may operate
+ * (hook_act: his context runs when HE presses and the first human does not), and its icon shows in both halves. Switch `cap ia shared 0|1` (LAB). */
+static volatile int ia_sw_shared = 1;
+static volatile LONG ia_n_shared;
+#define IA_SHARED_REACH 700.0f
+/* both humans are in the story's zone together (a zone result word carried both class bits within IA_ST_FRESH ms) or simply stand within IA_SHARED_REACH units of each other (lab: the zone of the ledge
+ * prompt is smaller than a human's body distance, a zone hit by both is rare there) */
+static int ia_both_near(void)
+{
+    DWORD now = GetTickCount();
+    if (ia_st_t_both && (DWORD)(now - ia_st_t_both) < IA_ST_FRESH)
+        return 1;
+    int own = capture_own_effective();
+    unsigned ua = unit_by_slot((unsigned)own), ub = unit_by_slot((unsigned)(1 - own));
+    if (!ua || !ub || !(rdf_(ua + 0xE38) > 0.0f) || !(rdf_(ub + 0xE38) > 0.0f))
+        return 0;
+    float dx = rdf_(ua + 0x40) - rdf_(ub + 0x40), dz = rdf_(ua + 0x48) - rdf_(ub + 0x48);
+    return dx * dx + dz * dz <= IA_SHARED_REACH * IA_SHARED_REACH;
+}
+static int ia_story_shared(unsigned cmd)
+{
+    if (!ia_sw_shared || !ia_sw_zone || cmd < 0x10000u || !ia_is_story_cmd(cmd) || ia_is_object_cmd(cmd) || ia_is_coop_cmd(cmd))
+        return 0;
+    if (ia_story_owner(cmd) >= 0 || ia_unit_owner(cmd, NULL) >= 0)
+        return 0;
+    return ia_both_near();
+}
+static int ia_story_shared_any(void)
+{
+    if (!ia_sw_shared || !ia_sw_zone || !ia_both_near())
+        return 0;
+    unsigned m = rd32(0x1169390u);
+    if (!m)
+        return 0;
+    unsigned end = rd32(m + 0x3C), cur = rd32(m + 0x38);
+    for (unsigned guard = 0; cur && cur != end && guard < 64; guard++, cur = rd32(cur + 8)) {
+        unsigned cmd = rd32(cur + 0x10);
+        if (cmd > 0x10000 && ia_story_shared(cmd)) {
+            InterlockedIncrement(&ia_n_shared);
+            return 1;
+        }
+    }
+    return 0;
+}
 static int ia_cmd_of_other(unsigned cmd, const ia_tab *t)
 {
     {
@@ -896,7 +943,7 @@ typedef struct {
 static int ia_hide_decide(unsigned cmd, void *p)
 {
     const ia_hide_ctx *x = (const ia_hide_ctx *)p;
-    return !ia_is_coop_cmd(cmd) && (x->ctx_other ? !ia_cmd_of_other(cmd, x->t) : ia_cmd_of_other(cmd, x->t));
+    return !ia_is_coop_cmd(cmd) && !ia_story_shared(cmd) && (x->ctx_other ? !ia_cmd_of_other(cmd, x->t) : ia_cmd_of_other(cmd, x->t));
 }
 static int ia_qte_other_active(void)
 {
@@ -1031,7 +1078,7 @@ static void FC hook_act(unsigned self)
         LONG cur = ia_cur;
         const ia_tab *t = &ia_tabs[cur & 1];
         int qte_other = ia_qte_other_active();
-        int story = ia_story_other_any() || qte_other || ia_coop_other_near;
+        int story = ia_story_other_any() || qte_other || ia_coop_other_near || ia_story_shared_any();
         capu_t *o = t->n || story ? ia_other_cap(cur) : NULL;
         if (o) {
             int own = capture_own_effective();
@@ -1072,7 +1119,7 @@ static int ia_sprite_owner_view(unsigned spr)
     for (unsigned guard = 0; cur && cur != end && guard < 64; guard++, cur = rd32(cur + 8)) {
         unsigned cmd = rd32(cur + 0x10), icon = cmd > 0x10000 ? rd32(cmd + 0xE0) : 0;
         if (icon > 0x10000 && rd32(icon) == 0xFEC370u && (spr == icon + 0x50 || spr == icon + 0x2D0)) {
-            if (ia_is_coop_cmd(cmd))
+            if (ia_is_coop_cmd(cmd) || ia_story_shared(cmd))
                 return -1;
             return ia_cmd_of_other(cmd, t) ? (int)(ia_view ? ia_view : 2u) : 0;
         }
@@ -1134,7 +1181,7 @@ static void ia_zone_alias(unsigned self, unsigned prm)
             continue;
         ia_zone_seen |= w, ia_zone_ba = ba, ia_zone_bb = bb;
         if ((w & ba) && (w & bb))
-            InterlockedIncrement(&ia_n_zone_both);
+            InterlockedIncrement(&ia_n_zone_both), ia_st_t_both = now;
         else if (w & ba)
             InterlockedIncrement(&ia_n_zone_hit_own);
         else if (w & bb)
@@ -3362,6 +3409,8 @@ void capture_cmd(const char *arg, char *out, int size)
             ia_sw_uown = atoi(b) != 0;
         else if (!strcmp(a, "zone") && b[0])   /* LAB (fix026i): the second human triggers the story prompts (0 = the engine's class rule) */
             ia_sw_zone = atoi(b) != 0;
+        else if (!strcmp(a, "shared") && b[0])   /* LAB (0.3.0): an anchorless story prompt is shared while both humans stand in the story's zone (0 = the old zone-time rule) */
+            ia_sw_shared = atoi(b) != 0;
         else if (!strcmp(a, "central") && b[0])
             ia_sw_central = atoi(b) != 0;
         else if (!strcmp(a, "owner") && b[0])   /* LAB: the owner-slot hooks (the other human's objects are owned by him) on / off (before = 0.2.1 + the object contexts) */

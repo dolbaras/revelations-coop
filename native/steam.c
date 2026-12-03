@@ -65,6 +65,24 @@ static int __cdecl hook_Init(void)
     return r;
 }
 
+typedef void (__cdecl *SteamAPI_Shutdown_t)(void);
+static SteamAPI_Shutdown_t real_Shutdown;
+extern void (*r1_on_exit)(void);
+static void on_game_exit(void)
+{
+    net1_exit_once(1500);
+}
+
+/* the game's own SteamAPI_Shutdown: the co-op link (net thread, lobby, pipe) is closed FIRST: steamclient frees its interface objects in there and a thread still calling them dies */
+static void __cdecl hook_Shutdown(void)
+{
+    r1_log("steam: SteamAPI_Shutdown: the co-op link is closed first");
+    net1_exit_once(2500);
+    cst_real_mark_down();
+    if (real_Shutdown)
+        real_Shutdown();
+}
+
 static void __cdecl hook_RunCallbacks(void)
 {
     cst_game_tick();   /* round 2, the Steam way (port of Rev2's steam.c): the co-op transport on the game thread registers its callbacks, pumps its events, starts an invited join */
@@ -418,6 +436,8 @@ void steam_install(void)
     if (ach_block)
         log_stats = 1;
     real_Init = (SteamAPI_Init_t)r1_patch_iat("steam_api.dll", "SteamAPI_Init", (void *)hook_Init);
+    real_Shutdown = (SteamAPI_Shutdown_t)r1_patch_iat("steam_api.dll", "SteamAPI_Shutdown", (void *)hook_Shutdown);
+    r1_on_exit = on_game_exit;
     real_RunCallbacks = (SteamAPI_RunCallbacks_t)r1_patch_iat("steam_api.dll", "SteamAPI_RunCallbacks", (void *)hook_RunCallbacks);
     real_ContextInit = (ContextInit_t)r1_patch_iat("steam_api.dll", "SteamInternal_ContextInit", (void *)hook_ContextInit);
     real_RegisterCallback = (RegisterCallback_t)r1_patch_iat("steam_api.dll", "SteamAPI_RegisterCallback", (void *)hook_RegisterCallback);

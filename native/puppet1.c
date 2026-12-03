@@ -143,7 +143,10 @@ static void push_rec(p1_rx *r, const cp_pad_rec *rec, uint32_t ts)
         if (r->sink.cam_yaw && r->sink.cam_yaw(r->sink.user, &yaw)) p1_stick_from_world((float)rec->lx, (float)rec->ly, yaw, &c.lx, &c.ly);
         else c.lx = 0, c.ly = 0, r->st.world_nocam++;
         r->last_wx = (float)rec->lx, r->last_wz = (float)rec->ly;
-        c.rx = r->rot_rx, c.ry = 0;   /* rel028c: a world-frame record has no turn of its own: the heading loop's command */
+        c.rx = r->rot_rx;   /* rel028c: a world-frame record has no turn of its own: the heading loop's command */
+        /* 0.3.0 (owner: the partner's vertical aim): a world-frame record carries the sender's vertical aim (his human's processed right stick Y, mouse Y included) as its ry: the puppet's own stick pitches
+         * his aim pose like a gamepad sender's replay always did; 0 from a sender that sends none */
+        c.ry = rec->ry;
     } else if (r->rot_rx && abs((int)c.rx) < P1_HEAD_PAD_NEUTRAL) {   /* rel029a (item 10): a gamepad sender who is not turning now: the loop's command (his own turn is replayed as it was) */
         c.rx = r->rot_rx;
         r->st.pad_heading++;
@@ -466,6 +469,23 @@ float p1_wrap_deg(float d)
     while (d > 180.0f) d -= 360.0f;
     while (d < -180.0f) d += 360.0f;
     return d;
+}
+/* 0.3.0: the right stick Y that makes the engine's own pad path give the processed value `rot` (-1..1) at the human's rot Y (unit +0x1144). Measured live (N100, steady state after 2 s,
+ * the second human's pad 1 held with LT: stick -> rot.y): 12000 -> 0.018, 16000 -> 0.142, 20000 -> 0.385, 24000 -> 0.748, 28000 and more -> 1.0 (a dead zone of ~11800 and a steep curve), symmetric. */
+int16_t p1_ry_from_rot(float rot)
+{
+    static const float r[] = {0.0f, 0.018f, 0.142f, 0.385f, 0.748f, 1.0f};
+    static const float s[] = {11800.0f, 12000.0f, 16000.0f, 20000.0f, 24000.0f, 28000.0f};
+    float a = fabsf(rot);
+    if (!(a > 0.004f)) return 0;   /* (also NaN) */
+    if (a > 1.0f) a = 1.0f;
+    float v = s[5];
+    for (int i = 1; i < 6; i++)
+        if (a <= r[i]) {
+            v = s[i - 1] + (a - r[i - 1]) / (r[i] - r[i - 1]) * (s[i] - s[i - 1]);
+            break;
+        }
+    return (int16_t)(rot < 0 ? -(int)lrintf(v) : (int)lrintf(v));
 }
 int16_t p1_heading_cmd(float cur_deg, float target_deg, float *err_deg)
 {

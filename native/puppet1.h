@@ -215,6 +215,7 @@ typedef struct {
 #define P1_HEAD_SNAP_MS 2500
 #define P1_HEAD_PAD_NEUTRAL 7000   /* |rx| below this = the sender does not turn (the engine's dead zone is ~24 % = 7864) */
 float p1_wrap_deg(float d);
+int16_t p1_ry_from_rot(float rot);   /* 0.3.0: the stick Y that gives the processed rot Y `rot` (vertical aim of a keyboard / mouse sender carried as ry of a world-frame record) */
 int16_t p1_heading_cmd(float cur_deg, float target_deg, float *err_deg);
 int16_t p1_heading_cmd_dead(float cur_deg, float target_deg, float dead_deg, float *err_deg);
 void p1_rx_face(p1_rx *r, int valid, float yaw_deg);

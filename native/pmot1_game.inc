@@ -26,6 +26,7 @@ static uint32_t pm_ids[PM_T_N], pm_id_evwait, pm_id_move, pm_id_exwait, pm_id_cw
 static unsigned pm_busy_ev = 0x100;           /* the partner's event whose busy refusal was logged */
 #define PM_LOWER_TABLE 0x1137498u           /* the player's lower state table: [index] = the state's DTI (0 EventWaitState, 2 ExWaitState, 5 MoveState ...) */
 static int pm_ids_done, pm_fn_ok = -1, pm_unf_ok = -1;
+static volatile int pm_lab_req = -1;   /* 0.3.0 LAB `world pmreq <index>`: this PC's own human is asked for that lower state (logic thread, pm_request), to see what the mirror makes of it */
 static uint32_t pm_last_ms, pm_unit;      /* the puppet unit the receiver's state belongs to */
 static struct { unsigned tx, tx_fail, rx, bad, reqs, req_refused, binds, bind_refused, params, motions, mot_refused, drops, lines, unfreezes; } PMS;
 typedef void (TC *pm_bind_fn)(void *unit, uint32_t res, unsigned bank);
@@ -138,7 +139,7 @@ static const char *pm_state_name(uint32_t unit, char *b, size_t cap)
     uint32_t mgr = rd32(unit + WH_U_MACHINE);
     int idx = mgr ? (int)rd32(mgr + 0x3C) : -1;
     snprintf(b, cap, "index %d", idx);
-    if (idx < 0 || idx >= 64) return b;
+    if (idx < 0 || idx >= 72) return b;
     uint32_t d = rd32(PM_LOWER_TABLE + (uint32_t)idx * 4u), n = d ? rd32(d + 4) : 0;
     char s[32] = "";
     if (n && MEM.read(MEM.user, n, s, sizeof s - 1) && s[0]) {
@@ -247,6 +248,12 @@ static void pmot_pass(uint32_t now)
     pm_last_ms = now;
     pm_resolve();
     if (!call_ok(WH_C_CURSTATE)) return;
+    if (pm_lab_req >= 0) {   /* 0.3.0 LAB: a lower state of the own human by index (the engine's own request; some states need a context and do nothing) */
+        uint32_t lm = 0;
+        int ri = pm_lab_req;
+        pm_lab_req = -1;
+        if (wh_player_by_slot(&MEM, (unsigned)g_own, &lm) && lm) pm_request(lm, ri, "lab pmreq");
+    }
     /* sender */
     uint32_t me = 0;
     if (f_pmot && wh_player_by_slot(&MEM, (unsigned)g_own, &me) && me) {
@@ -254,7 +261,7 @@ static void pmot_pass(uint32_t now)
         if (tag < 0) {   /* rel028c: the states mirrored by index (item use, dodge, melee techs, hit reactions, get-up) */
             uint32_t mg = rd32(me + WH_U_MACHINE);
             int ix = mg && rd32(mg + 0x14) ? (int)rd32(mg + 0x3C) : -1;
-            if (f_pmidx && ix >= 0 && ix < 64 && pm_idx_mirrored(ix)) tag = PM_T_IDX_BASE + ix;
+            if (f_pmidx && ix >= 0 && ix < PM_IDX_MAX && pm_idx_mirrored(ix)) tag = PM_T_IDX_BASE + ix;
         }
         pm_layer l0, l1;
         pm_read_layer(me, 0, &l0), pm_read_layer(me, 1, &l1);

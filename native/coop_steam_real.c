@@ -46,6 +46,8 @@ static int g_pipe_tried;   /* the generic interfaces (Messages, NetworkingUtils)
 void cst_real_note_context(void *ctx) { g_ctx = ctx; }
 void cst_real_note_callback_layout(int kind) { if ((kind == 1 || kind == 3) && !g_cb_kind0) g_cb_kind0 = kind; }
 void cst_real_want_callbacks(void) { g_want_cb = 1; }
+static volatile LONG g_down;
+void cst_real_mark_down(void) { InterlockedExchange(&g_down, 1); }
 
 static int readable(const void *p, size_t n)
 {
@@ -351,6 +353,7 @@ static const char *rp_my_name(void *c)
 static int rp_poll(void *c, cst_event *ev)
 {
     (void)c;
+    if (g_down) return 0;
     check_pending();
     return ring_pop(ev);
 }
@@ -527,6 +530,7 @@ static void make_ident(uint8_t *b, uint64_t id)   /* SteamNetworkingIdentity of 
 static int rp_pipe_send(void *c, uint64_t to, const void *data, size_t len, int reliable)
 {
     (void)c;
+    if (g_down) return 0;
     ensure_pipe();
     if (R.pipe_msg) {
         uint8_t id[160];
@@ -563,6 +567,7 @@ static int g_mn, g_mi;
 static int rp_pipe_recv(void *c, uint64_t *from, void *buf, size_t cap, size_t *len)
 {
     (void)c;
+    if (g_down) return 0;
     ensure_pipe();
     if (R.pipe_msg) {
         for (int guard = 0; guard < 64; guard++) {
@@ -594,6 +599,7 @@ static int rp_pipe_recv(void *c, uint64_t *from, void *buf, size_t cap, size_t *
 static int rp_pipe_accept(void *c, uint64_t who)
 {
     (void)c;
+    if (g_down) return 0;
     ensure_pipe();
     if (R.pipe_msg) {
         uint8_t id[160];
@@ -606,6 +612,7 @@ static int rp_pipe_accept(void *c, uint64_t who)
 static void rp_pipe_close(void *c, uint64_t who)
 {
     (void)c;
+    if (g_down) return;
     ensure_pipe();
     if (R.pipe_msg) {
         uint8_t id[160];
@@ -619,6 +626,7 @@ static int rp_pipe_state(void *c, uint64_t who, int *ping)
 {
     (void)c;
     *ping = -1;
+    if (g_down) return CST_PS_NONE;
     ensure_pipe();
     if (R.pipe_msg) {
         uint8_t id[160], st[512];
@@ -662,6 +670,7 @@ void cst_real_note_context(void *ctx) { (void)ctx; }
 void cst_real_note_callback_layout(int kind) { (void)kind; }
 void cst_real_tick(void) {}
 void cst_real_want_callbacks(void) {}
+void cst_real_mark_down(void) {}
 void cst_real_set_pipe(const char *name, char *out, size_t size)
 {
     (void)name;

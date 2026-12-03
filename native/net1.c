@@ -359,6 +359,27 @@ void net1_shutdown(void)
     unlock();
 }
 
+/* The game's exit (0.3.0, owner's crashes of 0.2.7 and 0.2.9 in steamclient.dll: the net thread went on calling ReceiveMessagesOnChannel while the game shut Steam down): the link is closed ONCE,
+ * on its own thread so that a lock held by a crashed thread cannot hang the exit, before SteamAPI_Shutdown / ExitProcess. The peer hears the goodbye (LEAVE) too. */
+static volatile LONG g_exit_done;
+static DWORD WINAPI exit_thread(LPVOID arg)
+{
+    (void)arg;
+    net1_shutdown();
+    return 0;
+}
+void net1_exit_once(unsigned wait_ms)
+{
+    if (InterlockedExchange(&g_exit_done, 1))
+        return;
+    HANDLE t = CreateThread(NULL, 0, exit_thread, NULL, 0, NULL);
+    if (!t)
+        return;
+    DWORD w = WaitForSingleObject(t, wait_ms);
+    logf_("net: the game is closing: the link %s", w == WAIT_OBJECT_0 ? "was closed before Steam went away" : "could not be closed in time (left as it is)");
+    CloseHandle(t);
+}
+
 /* ---------------------------------------------------------------- console */
 static void help(char *out, size_t size)
 {

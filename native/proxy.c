@@ -320,6 +320,36 @@ static LONG CALLBACK log_access_violation(EXCEPTION_POINTERS *x)
     DWORD lo = (DWORD)exe, hi = lo + nt->OptionalHeader.SizeOfImage;
     NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
     int n = 0;
+    {   /* 0.3.0: which thread, and the return chain through ANY module (the 0.2.7 / 0.2.9 crashes inside steamclient.dll printed no frame: the callers were in this DLL, not the exe) */
+        r1_log("  crashing thread %lu (stack %p .. %p), process %lu", GetCurrentThreadId(), (void *)c->Esp, tib->StackBase, GetCurrentProcessId());
+        int m = 0, first = 0;
+        HMODULE faultmod = NULL;
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)r->ExceptionAddress, &faultmod);
+        for (DWORD *q = (DWORD *)c->Esp; q < (DWORD *)tib->StackBase && m < 40; q++) {
+            DWORD a = 0;
+            if (!r1_safe_read(q, &a, 4) || a < 0x10000)
+                continue;
+            MEMORY_BASIC_INFORMATION mbi;
+            if (!VirtualQuery((const void *)a, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT ||
+                !(mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+                continue;
+            unsigned char pre[8];
+            if (!r1_safe_read((const void *)(a - 8), pre, 8))
+                continue;
+            if (!(pre[3] == 0xE8 || (pre[6] == 0xFF && (pre[7] & 0x38) == 0x10) || (pre[5] == 0xFF && (pre[6] & 0x38) == 0x10) || (pre[2] == 0xFF && (pre[3] & 0x38) == 0x10)))
+                continue;
+            HMODULE hm = NULL;
+            char mn[MAX_PATH] = "?";
+            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)a, &hm) && hm)
+                GetModuleFileNameA(hm, mn, sizeof mn);
+            const char *b = strrchr(mn, 92);
+            r1_log("  frame [esp+%04x] %08lx %s+%lx%s", (unsigned)((BYTE *)q - (BYTE *)c->Esp), (unsigned long)a, b ? b + 1 : mn, (unsigned long)(a - (DWORD)hm),
+                   hm && hm != faultmod && !first ? "  <== first caller outside the faulting module" : "");
+            if (hm && hm != faultmod)
+                first = 1;
+            m++;
+        }
+    }
     for (DWORD *q = (DWORD *)c->Esp; q < (DWORD *)tib->StackBase && n < 24; q++) {
         DWORD a = *q;
         const unsigned char *p = (const unsigned char *)a;
@@ -360,8 +390,12 @@ static LONG CALLBACK log_access_violation(EXCEPTION_POINTERS *x)
 typedef void (WINAPI *ExitProcess_t)(UINT);
 static ExitProcess_t real_ExitProcess;
 
+void (*r1_on_exit)(void);   /* set by steam_install: closes the co-op link while Steam is still there (0.3.0) */
+
 static void WINAPI hook_ExitProcess(UINT code)
 {
+    if (r1_on_exit)
+        r1_on_exit();
     r1_log("ExitProcess(%u) on thread %lu, caller %p (exe+%lx)", code, GetCurrentThreadId(), __builtin_return_address(0),
            (unsigned long)((BYTE *)__builtin_return_address(0) - (BYTE *)GetModuleHandleA(NULL)));
     real_ExitProcess(code);

@@ -207,7 +207,7 @@ static void test_world_frame(void)
     p1_rx_tick(&rx, 101, 1, 0);
     CHECK(sk.n >= 1);
     cp_pad_rec *o = &sk.rec[sk.n - 1];
-    CHECK(o->ly == 30000 && o->lx == 0 && o->rx == 0 && o->buttons == 0x0200 && o->rt == 255);   /* along the camera's forward */
+    CHECK(o->ly == 30000 && o->lx == 0 && o->rx == 0 && o->ry == 0 && o->buttons == 0x0200 && o->rt == 255);   /* along the camera's forward */
     CHECK(rx.st.world_recs >= 1 && rx.st.world_nocam == 0);
     g_have_cam = 0;
     pk.seq = 2, pk.t_ms = 120;
@@ -222,6 +222,12 @@ static void test_world_frame(void)
     p1_rx_tick(&rx, 141, 1, 0);
     o = &sk.rec[sk.n - 1];
     CHECK(o->lx == 30000 && o->ly == 0 && o->rx == 999);
+    /* 0.3.0: the sender's vertical aim rides along in a world-frame record */
+    pk.seq = 4, pk.t_ms = 160, pk.frame = CP_PAD_FRAME_WORLD, pk.rec[0].rx = 0, pk.rec[0].ry = 18500;
+    p1_rx_packet(&rx, 160, &pk, 1);
+    p1_rx_tick(&rx, 161, 1, 0);
+    o = &sk.rec[sk.n - 1];
+    CHECK(o->ry == 18500 && o->rx == 0);
 
     /* the frame learner: a puppet whose stick is read in a frame 132 deg off the seed converges, walking with the commands (f24kbm2) */
     {
@@ -685,6 +691,11 @@ static int cam0(void *u, float *yaw) { (void)u; *yaw = 0.0f; return 1; }
 static void test_heading(void)
 {
     float e = 0;
+    /* 0.3.0: the stick Y that gives a processed rot Y (live table 12000 -> 0.018, 16000 -> 0.142, 20000 -> 0.385, 24000 -> 0.748, 28000 -> 1.0) */
+    CHECK(p1_ry_from_rot(0.0f) == 0 && p1_ry_from_rot(0.003f) == 0 && p1_ry_from_rot(NAN) == 0);
+    CHECK(abs(p1_ry_from_rot(0.385f) - 20000) <= 2 && abs(p1_ry_from_rot(0.748f) - 24000) <= 2 && abs(p1_ry_from_rot(1.0f) - 28000) <= 2 && abs(p1_ry_from_rot(2.0f) - 28000) <= 2);
+    CHECK(p1_ry_from_rot(-0.142f) == -p1_ry_from_rot(0.142f) && abs(p1_ry_from_rot(0.142f) - 16000) <= 2);
+    { int ok = 1; int16_t last = 0; for (int i = 1; i <= 100; i++) { int16_t v = p1_ry_from_rot(i / 100.0f); if (v < last || v < 11800) ok = 0; last = v; } CHECK(ok); }   /* monotonic, never inside the dead zone */
     CHECK(p1_heading_cmd(10.0f, 11.0f, &e) == 0 && fabsf(e - 1.0f) < 0.01f);               /* inside the dead band */
     CHECK(p1_heading_cmd(10.0f, 40.0f, &e) < -P1_HEAD_MIN && fabsf(e - 30.0f) < 0.01f);     /* target above: a negative stick (+rx lowers the yaw, measured live) */
     CHECK(p1_heading_cmd(40.0f, 10.0f, &e) > P1_HEAD_MIN && fabsf(e + 30.0f) < 0.01f);

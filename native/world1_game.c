@@ -1959,6 +1959,10 @@ void world_cmd(const char *arg, char *out, int size)
         d2pn_status(out, size);
     } else if (!strcmp(sub, "lids")) {   /* sync022: the partner's lockers / weapon boxes as a picture (lid1.h) */
         lid_status(out, size);
+    } else if (!strcmp(sub, "pmreq")) {   /* 0.3.0 LAB: world pmreq <lower state index> */
+        int ri = a2[0] ? atoi(a2) : -1;
+        pm_lab_req = ri >= 0 && ri < 72 ? ri : -1;
+        snprintf(out, (size_t)size, "pmreq: this PC's human is asked for lower state index %d at the next pass (%s)", ri, pm_lab_req >= 0 ? "queued" : "refused: 0..71");
     } else if (!strcmp(sub, "pmot")) {   /* sync022: the puppet's interaction motions (pmot1.h) */
         pmot_status(out, size);
     } else if (!strcmp(sub, "cut")) {   /* sync022: movies (cut1.h) */

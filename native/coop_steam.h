@@ -129,6 +129,7 @@ void cst_real_note_context(void *ctx);
 void cst_real_note_callback_layout(int slot0_kind);
 void cst_real_tick(void);                         /* game thread: register the callbacks when wanted */
 void cst_real_want_callbacks(void);
+void cst_real_mark_down(void);   /* the game is shutting Steam down (0.3.0): every later call of the real platform returns at once, nothing touches a freed interface */
 void cst_real_set_pipe(const char *name, char *out, size_t size);   /* "msg" | "p2p" | "" (shows) */
 
 /* tests: forget every hub and option (a fresh universe); cst_set_threaded(0) = the commands start the transport without a network thread (the caller pumps) */

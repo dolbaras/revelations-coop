@@ -43,6 +43,7 @@ void net1_frame(void);                                  /* once per logic frame,
 void net1_own_addr(char *out, size_t size);             /* host: "ip:port" of this PC; "" otherwise */
 void net1_cmd(const char *args, char *out, size_t size);   /* the console: net host [port] | join <ip[:port]> | status | stop | ready [0|1] | role lead|partner | set <k> <v> ... | start [force] | auto on|off | load [area] | done */
 void net1_shutdown(void);                               /* frees the link (tests, process exit) */
+void net1_exit_once(unsigned wait_ms);                  /* process exit: closes the link once (own thread, bounded wait) before Steam shuts down */
 
 /* lobby-must (product identity, set by menu.c after net1_configure): the mod version sent in HELLO / WELCOME / REFUSE (the other PC refuses another one), the name the partner
  * sees (persona(): the Steam persona name; NULL / "" = the localised "Player 1" / "Player 2" by the side; never the computer or the Windows user name: personal data) and the
