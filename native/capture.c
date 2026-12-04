@@ -46,6 +46,7 @@ static int wr(unsigned a, const void *p, unsigned n)
     return WriteProcessMemory(GetCurrentProcess(), (void *)a, p, n, &got) && got == n;
 }
 static int wr32(unsigned a, unsigned v) { return wr(a, &v, 4); }
+static int wr8(unsigned a, unsigned char v) { return wr(a, &v, 1); }
 static unsigned gp(void) { return *(volatile unsigned *)AD.gamepad_ptr; }
 static unsigned ctl_obj_of(unsigned unit) { return rd32(rd32(unit + 0xE80) + 0x38); }
 
@@ -2432,6 +2433,55 @@ static void __attribute__((thiscall)) hook_setkind(void *self, int v)
     orig_setkind(self, v);
 }
 
+/* rel031 A (tester JeferesSoares, issue #3, Ep 2-1 "Jessica helps Chris up"): the story's PcsMainCharacterMove (exec 0x779a90 -> 0x770750 start, 0x770970 per-frame update, 0x770a60 end) walks a unit with the
+ * AI mover (unit + 0x1630: goal at mover + 0x3E0, arrival flag mover + 0x150 bit 7) and WAITS for the arrival (mPcsIsEndCharacterMove = 0x6B1D10(unit, range) from the single caller 0x770a3d; with the
+ * move's end range 0.0 the engine answers true only from the mover's own arrival flag). The mod refuses the story's setKind(2) on the second human (he stays playable: hook_setkind above), so his mover
+ * never runs and the move never ends: the scene 21_060_0 waits in node n42 (move of chara 1 to (5554,-1837,1642)) for ever and "Jessica helps Chris up" (n37 .. n57) never plays. Lab 2026-12-03: the goal was
+ * in his mover, the flag clear; setting bit 7 by hand is what the stock mover does on arrival.
+ * Rule: while the story's move is on a captured human whose ThinkOff was refused (th_t0 set), the question "has he arrived" is answered yes when he stands within ARR_NEAR units of the goal (the stock test
+ * with range 0 never says so) or when ARR_MS have passed since the move began (the next scene step places him itself: Transfer / Hosei). `cap arrive 0|1`. */
+#define IA_FN_ARR 0x6B1D10u
+#define ARR_MS 8000u
+#define ARR_NEAR 250.0f
+static hk_t hk_arr;
+static unsigned (FC *orig_arr)(unsigned, unsigned, float);
+static volatile int arrive_on = 1;
+static volatile LONG arrive_n, arrive_near_n, arrive_time_n;
+static unsigned FC hook_arrived(unsigned unit, unsigned edx, float eps)
+{
+    unsigned r = orig_arr(unit, edx, eps);
+    if ((r & 0xFF) || !arrive_on)
+        return r;
+    capu_t *c = cap_find(unit);
+    DWORD t0 = c ? th_t0[c - caps] : 0;
+    unsigned m = t0 ? rd32(unit + 0x1630) : 0;
+    if (!t0 || m < 0x10000)
+        return r;
+    float gx = rdf_(m + 0x3E0), gy = rdf_(m + 0x3E4), gz = rdf_(m + 0x3E8), px = rdf_(unit + 0x40), py = rdf_(unit + 0x44), pz = rdf_(unit + 0x48);
+    float dh = sqrtf((gx - px) * (gx - px) + (gz - pz) * (gz - pz));
+    LONG sw = (LONG)(GetTickCount() - t0);   /* th_t0 carries bit 0 set: the first pass can be 1 ms before it */
+    DWORD waited = sw > 0 ? (DWORD)sw : 0;
+    int near_ = dh <= ARR_NEAR && fabsf(gy - py) <= ARR_NEAR;
+    if (!near_ && waited < ARR_MS)
+        return r;
+    LONG n = InterlockedIncrement(&arrive_n);
+    InterlockedIncrement(near_ ? &arrive_near_n : &arrive_time_n);
+    {   /* rel031 (SD DOOR, 2026-12-04): the next step of a scene (92_039_0 n11) is a Transfer + motion that assume the unit stands on the goal: from 1300 u away it sent the human sliding along his heading for the
+         * whole scene. So "arrived" also PLACES him on the goal, as the stock mover would have walked him there: the move object's teleport byte, position, velocity cleared (the split rescue's placement). */
+        unsigned mo = rd32(unit + 0xE88);
+        float to[3] = {gx, gy, gz};
+        unsigned zero = 0;
+        if (mo > 0x10000) wr8(mo + 0x2B4, 1);
+        wr(unit + 0x40, to, 12);
+        wr(unit + 0x4C, &zero, 4);
+        if (mo > 0x10000) wr(mo + 0x2B8, &zero, 4);
+    }
+    if (n <= 24)
+        r1_log("capture: the story's walk of captured unit %08x (slot field %u) to (%.0f, %.0f, %.0f) is counted as arrived and he is placed on the goal: %s (%.0f units away after %lu ms; the engine's own mover does not run for him) (#%ld)", unit, rd32(unit + 0xE2C),
+               (double)gx, (double)gy, (double)gz, near_ ? "he is near the goal" : "the time is up", (double)dh, (unsigned long)waited, (long)n);
+    return 1;
+}
+
 static int hooks_install(void)
 {
     static const unsigned char b_pd[] = {0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8};
@@ -2514,6 +2564,13 @@ static int hooks_install(void)
         else
             r1_log("capture: setKind hook NOT installed (bytes differ): a reset of a captured human is still caught by the per-pass field check");
     }
+    {   /* rel031 A, optional: the story's walk of the second human ends (hook_arrived above) */
+        static const unsigned char b_arr[] = {0x8B, 0x89, 0x30, 0x16, 0x00, 0x00};
+        if (hook_install(&hk_arr, IA_FN_ARR, b_arr, 6, (void *)hook_arrived))
+            orig_arr = (unsigned (FC *)(unsigned, unsigned, float))hk_arr.tramp;
+        else
+            r1_log("capture: the story-walk arrival hook is NOT installed (bytes differ): a story walk of the second human can wait for ever");
+    }
     hooks_on = 1;
     return ok;
 }
@@ -2526,6 +2583,7 @@ static void hooks_remove(void)
     hook_remove(&hk_act);
     hook_remove(&hk_zone);
     hook_remove(&hk_hcc);
+    hook_remove(&hk_arr);
     if (drw_on) {   /* the sprite vtables back */
         DWORD old;
         for (int i = 0; i < 2; i++) {
@@ -3338,6 +3396,9 @@ void capture_cmd(const char *arg, char *out, int size)
     } else if (!strcmp(sub, "collmirror")) {   /* rel027y: collmirror 0|1: the second human's collision values follow the first human's (default 1; 0 = stock, lab A/B) */
         if (a[0]) coll_mirror_on = atoi(a) != 0;
         snprintf(out, size, "collision mirror %s: %ld writes, %ld passes", coll_mirror_on ? "on" : "OFF", (long)coll_mirror_writes, (long)coll_mirror_frames);
+    } else if (!strcmp(sub, "arrive")) {   /* rel031 A: arrive 0|1: the story's walk of a captured human counts as arrived (default 1; 0 = stock, lab A/B) */
+        if (a[0]) arrive_on = atoi(a) != 0;
+        snprintf(out, size, "story-walk arrival %s (hook %s): %ld answers (near %ld, time %ld)", arrive_on ? "on" : "OFF", hk_arr.on ? "in" : "not in", (long)arrive_n, (long)arrive_near_n, (long)arrive_time_n);
     } else if (!strcmp(sub, "keep")) {   /* keep 0|1: a setKind(!= 1) on a captured human is turned into 1 (default) / allowed (lab A/B) */
         if (a[0]) keep_capture = atoi(a) != 0;
         snprintf(out, size, "keep capture %d (setKind hook %s): setKind calls on slots 0/1 seen %ld, kept %ld, allowed %ld, field fixes %ld; last reset: unit %08x kind %d caller %08x at %lu (now %lu)",

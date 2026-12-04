@@ -103,6 +103,9 @@ volatile long d3d_scanbars_on = 1;   /* rel027z: split.c's `split scanbars` swit
 volatile long d3d_greyfix_on = 1;   /* rel028b: split.c's `split greyfix` switch lives in d3d.c */
 volatile long d3d_p2fx_on = 1;      /* rel029a: split.c's `split p2fx` switch lives in d3d.c */
 void d3d_p2fx_stats(char *out, int size) { (void)size; out[0] = 0; }
+volatile long d3d_guifull_on = 1;   /* rel031: split.c's `split guifull` switch lives in d3d.c */
+void d3d_guifull_stats(char *out, int size) { (void)size; out[0] = 0; }
+void d3d_guidraw_request(int n) { (void)n; }
 static int pad_merged;
 void testmode_pad_merge(int on) { pad_merged = on; }
 int testmode_pad_swapped(void) { return pad_swapped; }

@@ -237,6 +237,19 @@ static HRESULT WINAPI tr_SetPS(IDirect3DDevice9 *d, void *s)
     if (e) e->b = (unsigned)(size_t)s;
     return ((f_vs)tr_real[11])(d, s);
 }
+typedef HRESULT(WINAPI *f_tex)(IDirect3DDevice9 *, DWORD, IDirect3DBaseTexture9 *);
+static HRESULT WINAPI tr_SetTexture(IDirect3DDevice9 *d, DWORD stage, IDirect3DBaseTexture9 *t)
+{
+    tr_ev *e = tr_get(TR_TEXTURE);
+    if (e) {
+        e->a = (unsigned short)stage; e->b = (unsigned)(size_t)t;
+        if (t && IDirect3DBaseTexture9_GetType(t) == D3DRTYPE_TEXTURE) {
+            D3DSURFACE_DESC sd;
+            if (SUCCEEDED(IDirect3DTexture9_GetLevelDesc((IDirect3DTexture9 *)t, 0, &sd))) { e->f[0] = (float)sd.Width; e->f[1] = (float)sd.Height; e->f[2] = (float)sd.Format; e->f[3] = (float)IDirect3DBaseTexture9_GetLevelCount(t); }
+        }
+    }
+    return ((f_tex)tr_real[13])(d, stage, t);
+}
 static HRESULT WINAPI tr_SetTransform(IDirect3DDevice9 *d, D3DTRANSFORMSTATETYPE t, const D3DMATRIX *m)
 {
     tr_ev *e = tr_get(TR_TRANSFORM);
@@ -248,10 +261,10 @@ static void tr_hook_all(IDirect3DDevice9 *dev)
     if (InterlockedExchange(&tr_hooked, 1))
         return;
     static const struct { int slot; void *fn; } tab[] = {{47, tr_SetViewport}, {94, tr_SetVSC}, {109, tr_SetPSC}, {37, tr_SetRT}, {43, tr_Clear}, {75, tr_Scissor}, {81, tr_DP}, {82, tr_DIP},
-                                                          {83, tr_DPUP}, {84, tr_DIPUP}, {92, tr_SetVS}, {107, tr_SetPS}, {44, tr_SetTransform}};
-    for (int i = 0; i < 13; i++)
+                                                          {83, tr_DPUP}, {84, tr_DIPUP}, {92, tr_SetVS}, {107, tr_SetPS}, {44, tr_SetTransform}, {65, tr_SetTexture}};
+    for (int i = 0; i < 14; i++)
         tr_real[i] = r1_patch_vtable(dev, tab[i].slot, tab[i].fn);
-    r1_log("d3dtrace: %d device slots patched", 13);
+    r1_log("d3dtrace: %d device slots patched", 14);
 }
 void d3d_trace_request(int frames)
 {
@@ -288,12 +301,131 @@ static void tr_flush(void)
 volatile LONG d3d_p2fx_on = 1;
 static void *hf_real_vp;   /* (tentative: defined with the hudfit hooks below) */
 int split_view_hp(int viewport, float *frac);
+int split_view_danger(int viewport);
 typedef struct { float x, y, z, rhw; DWORD c; } p2fx_v;
 static volatile LONG p2fx_frames, p2fx_fail;
 static void p2fx_quad(p2fx_v *v, float x0, float y0, float x1, float y1, DWORD c00, DWORD c10, DWORD c01, DWORD c11)
 {
     p2fx_v a[4] = {{x0, y0, 0.0f, 1.0f, c00}, {x1, y0, 0.0f, 1.0f, c10}, {x0, y1, 0.0f, 1.0f, c01}, {x1, y1, 0.0f, 1.0f, c11}};
     v[0] = a[0], v[1] = a[1], v[2] = a[2], v[3] = a[2], v[4] = a[1], v[5] = a[3];
+}
+/* rel031 B: the stock grey of the first human is ONE constant matrix (diagonal 0.4863, off-diagonal 0.2568, whatever his hp: lab log "stock low-health grey"), applied by a full-viewport pass that reads
+ * the scene. The second human's half gets the same matrix by the same kind of pass: the half of the back buffer is copied (StretchRect) into a render-target texture and drawn back over itself
+ * with a small pixel shader (compiled at run time by d3dcompiler_47.dll, which every Windows 10 / 11 has; without it, or when any step fails, the old grey wash below stays). */
+typedef struct { void **vt; } p2fx_blob;
+typedef HRESULT(WINAPI *p2fx_compile_fn)(const void *, SIZE_T, const char *, const void *, void *, const char *, const char *, UINT, UINT, p2fx_blob **, p2fx_blob **);
+static IDirect3DPixelShader9 *p2fx_ps;
+static IDirect3DTexture9 *p2fx_tex;
+static UINT p2fx_tw, p2fx_th;
+static int p2fx_ps_state;   /* 0 not tried, 1 ready, -1 failed for good */
+static volatile LONG p2fx_desat_frames;
+void p2fx_release(void)
+{
+    if (p2fx_tex) { IDirect3DTexture9_Release(p2fx_tex); p2fx_tex = NULL; }
+    p2fx_tw = p2fx_th = 0;
+}
+static int p2fx_make_ps(IDirect3DDevice9 *dev)
+{
+    if (p2fx_ps_state)
+        return p2fx_ps_state > 0;
+    p2fx_ps_state = -1;
+    static const char src[] = "sampler2D s0 : register(s0); float4 k : register(c0);\n"
+                              "float4 main(float2 uv : TEXCOORD0) : COLOR { float3 c = tex2D(s0, uv).rgb; return float4(c * k.x + dot(c, float3(1, 1, 1)) * k.y, 1); }\n";
+    HMODULE m = LoadLibraryA("d3dcompiler_47.dll");
+    p2fx_compile_fn f = m ? (p2fx_compile_fn)(void *)GetProcAddress(m, "D3DCompile") : NULL;
+    p2fx_blob *code = NULL, *err = NULL;
+    if (!f || FAILED(f(src, sizeof src - 1, "p2fx", NULL, NULL, "main", "ps_2_0", 0, 0, &code, &err)) || !code) {
+        r1_log("p2fx: the grey pass shader could not be compiled (%s): the grey wash is used", f ? "D3DCompile failed" : "d3dcompiler_47.dll not available");
+        if (err) ((ULONG(WINAPI *)(void *))err->vt[2])(err);
+        return 0;
+    }
+    void *bytes = ((void *(WINAPI *)(void *))code->vt[3])(code);
+    HRESULT hr = IDirect3DDevice9_CreatePixelShader(dev, (const DWORD *)bytes, &p2fx_ps);
+    ((ULONG(WINAPI *)(void *))code->vt[2])(code);
+    if (err) ((ULONG(WINAPI *)(void *))err->vt[2])(err);
+    if (FAILED(hr) || !p2fx_ps) {
+        r1_log("p2fx: CreatePixelShader failed (0x%08lx): the grey wash is used", (unsigned long)hr);
+        p2fx_ps = NULL;
+        return 0;
+    }
+    p2fx_ps_state = 1;
+    r1_log("p2fx: the grey pass shader is ready (ps_2_0, matrix 0.4863 / 0.2568 like the stock pass)");
+    return 1;
+}
+/* 1 = drawn */
+static int p2fx_desat(IDirect3DDevice9 *dev, int rx0, int ry0, int rx1, int ry1)
+{
+    if (!p2fx_make_ps(dev))
+        return 0;
+    IDirect3DSurface9 *rt0 = NULL;
+    D3DSURFACE_DESC ddv;
+    if (FAILED(IDirect3DDevice9_GetRenderTarget(dev, 0, &rt0)) || !rt0)
+        return 0;
+    IDirect3DSurface9_GetDesc(rt0, &ddv);
+    IDirect3DSurface9_Release(rt0);
+    D3DSURFACE_DESC *dd = &ddv;
+    float x0 = (float)rx0, y0 = (float)ry0, x1 = (float)rx1, y1 = (float)ry1;
+    if (!p2fx_tex || p2fx_tw != dd->Width || p2fx_th != dd->Height) {
+        p2fx_release();
+        if (FAILED(IDirect3DDevice9_CreateTexture(dev, dd->Width, dd->Height, 1, D3DUSAGE_RENDERTARGET, dd->Format, D3DPOOL_DEFAULT, &p2fx_tex, NULL)) || !p2fx_tex) {
+            p2fx_tex = NULL;
+            return 0;
+        }
+        p2fx_tw = dd->Width, p2fx_th = dd->Height;
+    }
+    IDirect3DSurface9 *bb = NULL, *ts = NULL;
+    int ok = 0;
+    if (SUCCEEDED(IDirect3DDevice9_GetRenderTarget(dev, 0, &bb)) && bb && SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(p2fx_tex, 0, &ts)) && ts) {
+        RECT r = {(LONG)x0, (LONG)y0, (LONG)x1, (LONG)y1};
+        if (SUCCEEDED(IDirect3DDevice9_StretchRect(dev, bb, &r, ts, &r, D3DTEXF_NONE)))
+            ok = 1;
+    }
+    if (ts) IDirect3DSurface9_Release(ts);
+    if (bb) IDirect3DSurface9_Release(bb);
+    if (!ok)
+        return 0;
+    IDirect3DStateBlock9 *sb = NULL;
+    if (FAILED(IDirect3DDevice9_CreateStateBlock(dev, D3DSBT_ALL, &sb)) || !sb)
+        return 0;
+    IDirect3DStateBlock9_Capture(sb);
+    D3DVIEWPORT9 vp = {0, 0, dd->Width, dd->Height, 0.0f, 1.0f};
+    ((HRESULT(WINAPI *)(IDirect3DDevice9 *, const D3DVIEWPORT9 *))hf_real_vp)(dev, &vp);
+    struct { float x, y, z, rhw, u, v; } q[4];
+    float W = (float)dd->Width, H = (float)dd->Height, xs[4] = {x0, x1, x0, x1}, ys[4] = {y0, y0, y1, y1};
+    for (int i = 0; i < 4; i++)
+        q[i].x = xs[i] - 0.5f, q[i].y = ys[i] - 0.5f, q[i].z = 0.0f, q[i].rhw = 1.0f, q[i].u = xs[i] / W, q[i].v = ys[i] / H;
+    const float a = 0.4863f, b = (1.0f - a) * 0.5f;
+    float k[4] = {a - b, b, 0.0f, 0.0f};
+    static int dbg = -1;
+    if (dbg < 0) { char e[8]; dbg = r1_env("REV1_P2FX_DBG", e, sizeof e) && e[0] == '1'; }
+    if (dbg) k[0] = 1.0f, k[1] = -0.2f;   /* lab: an unmistakable result (darker picture) */
+    IDirect3DDevice9_SetVertexShader(dev, NULL);
+    IDirect3DDevice9_SetPixelShader(dev, p2fx_ps);
+    IDirect3DDevice9_SetPixelShaderConstantF(dev, 0, k, 1);
+    IDirect3DDevice9_SetFVF(dev, D3DFVF_XYZRHW | D3DFVF_TEX1);
+    IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)p2fx_tex);
+    IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+    IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+    IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+    IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_SRGBTEXTURE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_ALPHABLENDENABLE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_ZENABLE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_FOGENABLE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_ALPHATESTENABLE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_STENCILENABLE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_COLORWRITEENABLE, 0xF);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_SRGBWRITEENABLE, FALSE);
+    HRESULT hr = IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, (UINT)sizeof q[0]);
+    IDirect3DStateBlock9_Apply(sb);
+    IDirect3DStateBlock9_Release(sb);
+    if (FAILED(hr))
+        return 0;
+    InterlockedIncrement(&p2fx_desat_frames);
+    return 1;
 }
 static void p2fx_draw(IDirect3DDevice9 *dev)
 {
@@ -314,17 +446,18 @@ static void p2fx_draw(IDirect3DDevice9 *dev)
         y0 = H * 0.5f;
     else
         x0 = W * 0.5f;
+    if (p2fx_make_ps(dev))
+        return;   /* the grey is the in-frame pass (p2fx_inframe, before the half's GUI, so the stock blood stays red on top); this wash is only the fallback without the shader */
+    if (split_view_danger(0) == 1)
+        return;   /* the stock pass covers both viewports: nothing of ours on top */
     float t = (0.40f - frac) / 0.35f;   /* 0 at 40 % hp, 1 at 5 % and below (the condition starts near 35 %) */
     t = t < 0.25f ? 0.25f : t > 1.0f ? 1.0f : t;
-    DWORD ag = (DWORD)(255.0f * 0.34f * t), ar = (DWORD)(255.0f * 0.80f * t);
-    DWORD grey = (ag << 24) | 0x00707070u, red = (ar << 24) | 0x00780000u, none = 0x00780000u;
-    float bw = (x1 - x0) * 0.26f, bh = (y1 - y0) * 0.30f;
-    p2fx_v v[6 * 5];
+    /* rel031 B: the blood is the STOCK overlay (uGUI_Damage of the second cockpit set follows his own vital value: proven live, notes/release-031-prep.md), so the mod no longer draws its own red
+     * vignette (0.2.9 - 0.3.0: both were on top of each other); only the grey part stays, a lighter wash than before so that the picture keeps its contrast like the stock desaturation. */
+    DWORD ag = (DWORD)(255.0f * (0.16f + 0.30f * t));
+    DWORD grey = (ag << 24) | 0x00909090u;
+    p2fx_v v[6];
     p2fx_quad(v, x0, y0, x1, y1, grey, grey, grey, grey);
-    p2fx_quad(v + 6, x0, y0, x1, y0 + bh, red, red, none, none);               /* top edge */
-    p2fx_quad(v + 12, x0, y1 - bh, x1, y1, none, none, red, red);              /* bottom edge */
-    p2fx_quad(v + 18, x0, y0, x0 + bw, y1, red, none, red, none);              /* left edge */
-    p2fx_quad(v + 24, x1 - bw, y0, x1, y1, none, red, none, red);              /* right edge */
     IDirect3DStateBlock9 *sb = NULL;
     if (FAILED(IDirect3DDevice9_CreateStateBlock(dev, D3DSBT_ALL, &sb)) || !sb) {
         InterlockedIncrement(&p2fx_fail);
@@ -357,13 +490,13 @@ static void p2fx_draw(IDirect3DDevice9 *dev)
     IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
     IDirect3DDevice9_SetTextureStageState(dev, 1, D3DTSS_COLOROP, D3DTOP_DISABLE);
     IDirect3DDevice9_SetTextureStageState(dev, 1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
-    HRESULT hr = IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, 10, v, (UINT)sizeof(p2fx_v));
+    HRESULT hr = IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, 2, v, (UINT)sizeof(p2fx_v));
     IDirect3DStateBlock9_Apply(sb);
     IDirect3DStateBlock9_Release(sb);
     if (FAILED(hr))
         InterlockedIncrement(&p2fx_fail);
     if (InterlockedIncrement(&p2fx_frames) == 1)
-        r1_log("p2fx: the second human is in danger (hp %.0f %%): own grey wash + red vignette over his half (layout %s, half %.0f,%.0f - %.0f,%.0f of %.0fx%.0f)", (double)(frac * 100.0f), st.layout == SPLIT_TOP_BOTTOM ? "top/bottom" : "side by side",
+        r1_log("p2fx: the second human is in danger (hp %.0f %%): own grey wash over his half (the blood is the stock overlay) (layout %s, half %.0f,%.0f - %.0f,%.0f of %.0fx%.0f)", (double)(frac * 100.0f), st.layout == SPLIT_TOP_BOTTOM ? "top/bottom" : "side by side",
                (double)x0, (double)y0, (double)x1, (double)y1, (double)W, (double)H);
 }
 void d3d_p2fx_stats(char *out, int size)
@@ -447,6 +580,7 @@ static HRESULT WINAPI hook_Reset(IDirect3DDevice9 *dev, D3DPRESENT_PARAMETERS *p
     }
     if (pp)
         dr_pp = *pp;
+    p2fx_release();   /* rel031: the grey pass's render-target texture goes before the Reset */
     HRESULT hr = do_reset(dev, pp);
     r1_log("device Reset %ux%u windowed=%d -> hr=0x%08lx", pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0, pp ? pp->Windowed : -1,
            (unsigned long)hr);
@@ -561,9 +695,142 @@ static HRESULT WINAPI hf_SetPSC(IDirect3DDevice9 *d, UINT s, const float *p, UIN
                     r1_log("hudfit: low-health grey pass of viewport %d (%.0f,%.0f %.0fx%.0f) sent as the identity: its human is not in danger", vk, (double)hf_vp.X, (double)hf_vp.Y, (double)vw, (double)vh);
                 return ((HRESULT(WINAPI *)(IDirect3DDevice9 *, UINT, const float *, UINT))hf_real_psc)(d, s, f, c);
             }
+            if (vk >= 0) {   /* rel031 B (lab calibration): the stock grey strength against the human's hp, a line whenever it moved by 0.02 */
+                static float last_dg = -1.0f;
+                static volatile LONG nlog;
+                float fr = 1.0f;
+                split_view_hp(vk, &fr);
+                if (fabsf(dg - last_dg) > 0.02f && InterlockedIncrement(&nlog) <= 40) {
+                    last_dg = dg;
+                    r1_log("hudfit: stock low-health grey of viewport %d: diagonal %.4f, off-diagonal %.4f (his hp %.0f %%)", vk, (double)dg, (double)of, (double)(fr * 100.0f));
+                }
+            }
         }
     }
     return ((HRESULT(WINAPI *)(IDirect3DDevice9 *, UINT, const float *, UINT))hf_real_psc)(d, s, p, c);
+}
+/* rel031 B: the second human's grey, done where the stock does it for the first one: in his viewport, after the world and before the first GUI draw (so the blood overlay stays red on top of the grey). Once per frame. */
+static unsigned p2fx_done_frame;
+static void p2fx_inframe(IDirect3DDevice9 *d)
+{
+    unsigned fr = frames;
+    float frac = 1.0f, sw = 0.0f, sh = 0.0f;
+    if (!d3d_p2fx_on || !hf_have || p2fx_done_frame == fr || !split_is_active() || !hf_screen(&sw, &sh) || !p2fx_make_ps(d))
+        return;
+    float vw = (float)hf_vp.Width, vh = (float)hf_vp.Height;
+    int second = (fabsf(vw - sw) < 2.0f && fabsf(vh - sh * 0.5f) < 2.0f && (float)hf_vp.Y * 2.0f >= sh) || (fabsf(vw - sw * 0.5f) < 2.0f && fabsf(vh - sh) < 2.0f && (float)hf_vp.X * 2.0f >= sw);
+    if (!second || split_view_hp(1, &frac) != 1 || split_view_danger(0) == 1)
+        return;
+    p2fx_done_frame = fr;
+    if (p2fx_desat(d, (int)hf_vp.X, (int)hf_vp.Y, (int)(hf_vp.X + hf_vp.Width), (int)(hf_vp.Y + hf_vp.Height))) {
+        if (InterlockedIncrement(&p2fx_frames) == 1)
+            r1_log("p2fx: the second human is in danger (hp %.0f %%): the stock grey matrix over his half by an own pass before his GUI (the blood is the stock overlay), half %u,%u %ux%u", (double)(frac * 100.0f), (unsigned)hf_vp.X, (unsigned)hf_vp.Y, (unsigned)hf_vp.Width,
+                   (unsigned)hf_vp.Height);
+    } else
+        InterlockedIncrement(&p2fx_fail);
+}
+/* rel031 blood (owner 2026-12-04: the stock blood is a 16:9 box in the middle of a half): the last GUI projection constant (register 10) as the engine set it and as it was sent, and the DrawPrimitive hook
+ * that tells the draws apart (discovery: console `split guidraw N` logs N GUI draws of the next frame: viewport, texture, shaders, the quad's vertices when the buffer can be read). */
+static float hf_o10[4], hf_s10[4];
+static volatile LONG hf_g10;          /* 1 = the last register 10 was a GUI projection of a split half, 2 = a GUI projection that was not changed */
+static void *hf_real_dp;
+static volatile LONG gd_left;
+/* rel031 (owner 2026-12-04: the stock blood is a 16:9 box in the middle of a half and does not reach its edges): a GUI quad that covers the WHOLE GUI space (the engine's own full-screen overlays: the damage
+ * blood / choke, and any other overlay the game builds as a 1280 x 720 rectangle) is drawn with the engine's own projection constant (register 10 as it set it: the GUI space on the WHOLE viewport) instead of
+ * the 16:9 box of the HUD fit, so it fills the half (top / bottom or side by side) edge to edge, like the same overlay fills the whole screen of a single player. The quad is told by its vertices (the vertex
+ * buffer of the draw is read: the quad is the rectangle +-640 x +-360 around the origin, the transform to the screen is the shaders'): 4 vertices of a strip, spanning at least 1270 x 710 units.
+ * Only while the split is on and the last register 10 was a half's GUI projection (hf_g10 == 1): nothing changes for a single screen. `split guifull 0|1` (default 1), env REV1_GUIFULL=0. */
+volatile LONG d3d_guifull_on = 1;
+static volatile LONG gf_n, gf_scanned;
+static int gf_is_full_quad(IDirect3DDevice9 *d, UINT st)
+{
+    IDirect3DVertexBuffer9 *vb = NULL;
+    UINT off = 0, stride = 0;
+    int full = 0;
+    if (FAILED(IDirect3DDevice9_GetStreamSource(d, 0, &vb, &off, &stride)) || !vb)
+        return 0;
+    if (stride >= 12 && stride <= 64) {
+        void *pv = NULL;
+        if (SUCCEEDED(IDirect3DVertexBuffer9_Lock(vb, off + st * stride, stride * 4, &pv, D3DLOCK_READONLY)) && pv) {
+            float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+            for (int i = 0; i < 4; i++) {
+                float v[2];
+                memcpy(v, (const char *)pv + (size_t)i * stride, 8);
+                if (v[0] < x0) x0 = v[0];
+                if (v[0] > x1) x1 = v[0];
+                if (v[1] < y0) y0 = v[1];
+                if (v[1] > y1) y1 = v[1];
+            }
+            IDirect3DVertexBuffer9_Unlock(vb);
+            full = (x1 - x0) >= 1270.0f && (x1 - x0) <= 1290.0f && (y1 - y0) >= 710.0f && (y1 - y0) <= 730.0f;
+        }
+    }
+    IDirect3DVertexBuffer9_Release(vb);
+    return full;
+}
+static HRESULT WINAPI hf_DP(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, UINT st, UINT c)
+{
+    if (d3d_guifull_on && hf_g10 == 1 && hf_real_vsc && t == D3DPT_TRIANGLESTRIP && c == 2 && hf_have) {
+        InterlockedIncrement(&gf_scanned);
+        if (gf_is_full_quad(d, st)) {
+            typedef HRESULT(WINAPI * vsc_fn)(IDirect3DDevice9 *, UINT, const float *, UINT);
+            ((vsc_fn)hf_real_vsc)(d, 10, hf_o10, 1);
+            HRESULT r = ((HRESULT(WINAPI *)(IDirect3DDevice9 *, D3DPRIMITIVETYPE, UINT, UINT))hf_real_dp)(d, t, st, c);
+            ((vsc_fn)hf_real_vsc)(d, 10, hf_s10, 1);
+            if (InterlockedIncrement(&gf_n) <= 6)
+                r1_log("guifull: a full-screen GUI quad of viewport %u,%u %ux%u drawn on the whole viewport (register 10 %.5f %.5f %.3f %.3f instead of the box's %.5f %.5f %.3f %.3f) #%ld", (unsigned)hf_vp.X, (unsigned)hf_vp.Y,
+                       (unsigned)hf_vp.Width, (unsigned)hf_vp.Height, (double)hf_o10[0], (double)hf_o10[1], (double)hf_o10[2], (double)hf_o10[3], (double)hf_s10[0], (double)hf_s10[1], (double)hf_s10[2], (double)hf_s10[3], (long)gf_n);
+            return r;
+        }
+    }
+    if (gd_left > 0 && hf_have && hf_g10 != 0 && InterlockedDecrement(&gd_left) >= 0) {   /* only the draws of a half's GUI pass */
+        IDirect3DVertexBuffer9 *vb = NULL;
+        UINT off = 0, stride = 0;
+        float v[4][3] = {{0}};
+        int lk = -1;
+        if (SUCCEEDED(IDirect3DDevice9_GetStreamSource(d, 0, &vb, &off, &stride)) && vb) {
+            void *pv = NULL;
+            if (stride >= 12 && stride <= 64 && SUCCEEDED(IDirect3DVertexBuffer9_Lock(vb, off + st * stride, stride * 4, &pv, D3DLOCK_READONLY)) && pv) {
+                for (int i = 0; i < 4; i++)
+                    memcpy(v[i], (const char *)pv + (size_t)i * stride, 12);
+                IDirect3DVertexBuffer9_Unlock(vb);
+                lk = 1;
+            } else
+                lk = 0;
+            IDirect3DVertexBuffer9_Release(vb);
+        }
+        IDirect3DBaseTexture9 *bt = NULL;
+        unsigned tw = 0, th = 0;
+        IDirect3DDevice9_GetTexture(d, 0, &bt);
+        if (bt && IDirect3DBaseTexture9_GetType(bt) == D3DRTYPE_TEXTURE) {
+            D3DSURFACE_DESC sd;
+            if (SUCCEEDED(IDirect3DTexture9_GetLevelDesc((IDirect3DTexture9 *)bt, 0, &sd)))
+                tw = sd.Width, th = sd.Height;
+        }
+        if (bt)
+            IDirect3DBaseTexture9_Release(bt);
+        IDirect3DPixelShader9 *ps = NULL;
+        IDirect3DVertexShader9 *vs = NULL;
+        IDirect3DDevice9_GetPixelShader(d, &ps);
+        IDirect3DDevice9_GetVertexShader(d, &vs);
+        DWORD ab = 0, sb = 0, db = 0;
+        IDirect3DDevice9_GetRenderState(d, D3DRS_ALPHABLENDENABLE, &ab);
+        IDirect3DDevice9_GetRenderState(d, D3DRS_SRCBLEND, &sb);
+        IDirect3DDevice9_GetRenderState(d, D3DRS_DESTBLEND, &db);
+        r1_log("guidraw: vp %u,%u %ux%u prim %d start %u cnt %u stride %u tex %ux%u ps %p vs %p blend %lu/%lu/%lu g10=%ld reg10 %.5f %.5f %.3f %.3f -> %.5f %.5f %.3f %.3f vb(%d) %.1f,%.1f,%.1f | %.1f,%.1f,%.1f | %.1f,%.1f,%.1f | %.1f,%.1f,%.1f",
+               (unsigned)hf_vp.X, (unsigned)hf_vp.Y, (unsigned)hf_vp.Width, (unsigned)hf_vp.Height, (int)t, st, c, stride, tw, th, (void *)ps, (void *)vs, (unsigned long)ab, (unsigned long)sb, (unsigned long)db, (long)hf_g10,
+               (double)hf_o10[0], (double)hf_o10[1], (double)hf_o10[2], (double)hf_o10[3], (double)hf_s10[0], (double)hf_s10[1], (double)hf_s10[2], (double)hf_s10[3], lk, (double)v[0][0], (double)v[0][1], (double)v[0][2], (double)v[1][0],
+               (double)v[1][1], (double)v[1][2], (double)v[2][0], (double)v[2][1], (double)v[2][2], (double)v[3][0], (double)v[3][1], (double)v[3][2]);
+        if (ps)
+            IDirect3DPixelShader9_Release(ps);
+        if (vs)
+            IDirect3DVertexShader9_Release(vs);
+    }
+    return ((HRESULT(WINAPI *)(IDirect3DDevice9 *, D3DPRIMITIVETYPE, UINT, UINT))hf_real_dp)(d, t, st, c);
+}
+void d3d_guidraw_request(int n)
+{
+    InterlockedExchange(&gd_left, n < 0 ? 0 : n > 3000 ? 3000 : n);
 }
 static HRESULT WINAPI hf_SetVSC(IDirect3DDevice9 *d, UINT s, const float *p, UINT c)
 {
@@ -578,6 +845,11 @@ static HRESULT WINAPI hf_SetVSC(IDirect3DDevice9 *d, UINT s, const float *p, UIN
             e->n = 2;
         }
     }
+    if (s == 10 && c == 1 && p) {
+        memcpy(hf_o10, p, 16);
+        memcpy(hf_s10, p, 16);
+        hf_g10 = 0;
+    }
     if (s == 10 && c == 1 && p && d3d_hudfit_on && hf_have && p[0] > 0.0f && p[1] < 0.0f) {
         float W = 2.0f / p[0], H = -2.0f / p[1], vw = (float)hf_vp.Width, vh = (float)hf_vp.Height;
         float asp = W / H;
@@ -588,6 +860,8 @@ static HRESULT WINAPI hf_SetVSC(IDirect3DDevice9 *d, UINT s, const float *p, UIN
         /* the minimap icons (uMapIcon) are drawn with a projection of the VIEWPORT's pixel space (W = vpW, H = vpH, positions computed with the half's size cell of 0.2.x): the same
          * fit, taken with the whole screen's size remembered from the GUI draws, lands them on the map */
         int icon = !gui && hf_gui_w > 0.0f && fabsf(W - vw) < 1.5f && fabsf(H - vh) < 1.5f;
+        if (gui)
+            p2fx_inframe(d);
         if (gui) {
             hf_gui_w = W;
             hf_gui_h = H;
@@ -610,6 +884,8 @@ static HRESULT WINAPI hf_SetVSC(IDirect3DDevice9 *d, UINT s, const float *p, UIN
             f[2] = p[2] * ax;
             f[3] = p[3] * ay;
             InterlockedIncrement(&hf_fixed);
+            memcpy(hf_s10, f, 16);
+            hf_g10 = 1;
             if (gui)
                 hf_scanbars(d, W * k, H * k);
             if (tr_frames_left > 0) {
@@ -628,8 +904,11 @@ static void hf_install(IDirect3DDevice9 *dev)
         d3d_p2fx_on = 0;
     if (r1_env("REV1_HUDFIT", e, sizeof e) && e[0] == '0')
         d3d_hudfit_on = 0;
+    if (r1_env("REV1_GUIFULL", e, sizeof e) && e[0] == '0')
+        d3d_guifull_on = 0;
     hf_real_vp = r1_patch_vtable(dev, 47, (void *)hf_SetViewport);
     hf_real_vsc = r1_patch_vtable(dev, 94, (void *)hf_SetVSC);
+    hf_real_dp = r1_patch_vtable(dev, 81, (void *)hf_DP);   /* rel031 blood: DrawPrimitive */
     hf_real_psc = r1_patch_vtable(dev, 109, (void *)hf_SetPSC);   /* rel028b: SetPixelShaderConstantF (the low-health grey pass per viewport) */
     r1_log("hudfit: SetPixelShaderConstantF %s (low-health grey per half)", hf_real_psc ? "hooked" : "NOT hooked");
     if (!hf_real_psc)
@@ -642,6 +921,7 @@ static void hf_install(IDirect3DDevice9 *dev)
 int d3d_hudfit_is_on(void) { return d3d_hudfit_on != 0; }
 void d3d_hudfit_set(int on) { InterlockedExchange(&d3d_hudfit_on, on != 0 && hf_real_vp && hf_real_vsc); }
 unsigned d3d_hudfit_count(void) { return (unsigned)hf_fixed; }
+void d3d_guifull_stats(char *out, int size) { snprintf(out, (size_t)size, "full-screen GUI quads on the whole half: %s, drawn %ld, quads scanned %ld", d3d_guifull_on ? "ON" : "OFF", (long)gf_n, (long)gf_scanned); }
 
 static HRESULT WINAPI hook_CreateDevice(IDirect3D9 *d3d, UINT adapter, D3DDEVTYPE type, HWND focus, DWORD flags, D3DPRESENT_PARAMETERS *pp,
                                         IDirect3DDevice9 **out)

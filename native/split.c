@@ -2313,6 +2313,15 @@ void split_cmd(const char *arg, char *out, int size)
         if (a1[0])
             d3d_hudfit_set(atoi(a1));
         snprintf(out, (size_t)size, "HUD fit %s (%u GUI projections adjusted so far)", d3d_hudfit_is_on() ? "ON" : "OFF (old behaviour)", d3d_hudfit_count());
+    } else if (!strcmp(sub, "guifull")) {   /* rel031: split guifull [0|1]: the engine's full-screen GUI overlays (blood, ...) fill the whole half (1, default) or stay in the HUD's 16:9 box (0) */
+        extern volatile LONG d3d_guifull_on;
+        extern void d3d_guifull_stats(char *, int);
+        if (a1[0] == '0' || a1[0] == '1')
+            d3d_guifull_on = a1[0] == '1';
+        d3d_guifull_stats(out, size);
+    } else if (!strcmp(sub, "guidraw")) {   /* rel031 LAB: split guidraw [N]: the next N DrawPrimitive calls are described in the log (viewport, texture, shaders, vertices) */
+        d3d_guidraw_request(a1[0] ? atoi(a1) : 100);
+        snprintf(out, (size_t)size, "guidraw: logging the next %s draws", a1[0] ? a1 : "100");
     } else if (!strcmp(sub, "p2fx")) {   /* rel029a: split p2fx [0|1]: the second human's own low-health grey wash + red vignette over his half (default 1) */
         extern volatile LONG d3d_p2fx_on;
         extern void d3d_p2fx_stats(char *, int);

@@ -2,7 +2,7 @@
 #define R1_H
 #include <windows.h>
 
-#define R1_VERSION "0.3.0"
+#define R1_VERSION "0.3.1"
 #define R1_PRODUCT "Resident Evil Revelations Co-op"   /* pausenative: the mod's name, shown with the version at the title and on the pause page */
 #define R1_URL "github.com/dolbaras/revelations-coop"
 
@@ -108,6 +108,7 @@ void d3d_request_shot(void);
 void d3d_hudfit_set(int on);   /* fix026h: the split halves draw the GUI in a centred 16:9 box (d3d.c); console `split hudfit 0|1` */
 int d3d_hudfit_is_on(void);
 unsigned d3d_hudfit_count(void);
+void d3d_guidraw_request(int n);   /* rel031 LAB: console `split guidraw N` logs N GUI draws */
 void d3d_trace_request(int frames);   /* fix026h LAB: console d3dtrace [frames] */
 void d3d_devreset_request(int n);   /* test: the next Present makes n Reset calls answer DEVICELOST (console `devreset <n>`) */
 unsigned d3d_frames(void);
