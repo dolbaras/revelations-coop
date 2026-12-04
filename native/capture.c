@@ -1162,6 +1162,18 @@ static unsigned ia_class_bit(unsigned unit)
     unsigned dti = ((unsigned (FC *)(unsigned))(uintptr_t)fn)(unit), id = dti > 0x10000 ? rd32(dti + 0x1C) & 0xF00FF0F0u : 0;
     return id >= 0x80011000u && id <= 0x800110B0u && !(id & 0xF) ? 1u << ((id - 0x80011000u) >> 4) : 0;
 }
+/* the class mask (shape + 0xBC) of the shape of zone i of a check (zone structure arr[i], id at +8, the world's shape table at world + 0x80), 0 when it cannot be read; the check has restored it by now */
+static unsigned ia_zone_mask(unsigned self, unsigned prm, int i)
+{
+    unsigned cnt = rd32(prm + 0x14), arr = rd32(prm + 0x20), world = rd32(self + 0x50);
+    if (i < 0 || (unsigned)i >= cnt || cnt > 32 || arr < 0x10000 || world < 0x10000)
+        return 0;
+    unsigned tab = rd32(world + 0x80), z = rd32(arr + 4u * (unsigned)i);
+    if (tab < 0x10000 || z < 0x10000)
+        return 0;
+    unsigned id = rd32(z + 8), shape = id < 1024 ? rd32(tab + 4 * id) : 0;
+    return shape > 0x10000 ? rd32(shape + 0xBC) : 0;
+}
 static void ia_zone_alias(unsigned self, unsigned prm)
 {
     int own = capture_own_effective();
@@ -1188,9 +1200,10 @@ static void ia_zone_alias(unsigned self, unsigned prm)
         else if (w & bb)
             InterlockedIncrement(&ia_n_zone_hit_other);
         if ((w & ba) && !(w & bb))
-            nw |= bb, ia_st_t_own = now, InterlockedIncrement(&ia_n_zone_alias_own);
+            ia_st_t_own = now, InterlockedIncrement(&ia_n_zone_alias_own);
         else if ((w & bb) && !(w & ba))
-            nw |= ba, ia_st_t_other = now, InterlockedIncrement(&ia_n_zone_alias_other);
+            ia_st_t_other = now, InterlockedIncrement(&ia_n_zone_alias_other);
+        nw = ck_zone_result(w, ba, bb, ia_zone_mask(self, prm, i));
         if (nw != w) {
             static volatile LONG zlog;
             if (InterlockedIncrement(&zlog) <= 60)
@@ -1390,6 +1403,38 @@ static unsigned FC hook_hcc(unsigned self, unsigned edx, unsigned prm, unsigned 
         }
     }
     return r;
+}
+
+/* rel032 (tester item 6, 3-1 elevator: Parker kept calling Jessica with both inside): the lift's "who is inside" word (uTerragrigiaElevator + 0xFC8, FUN_0064F3A0, read by FsmIsPossibleControlElevator 0x74C350
+ * as 1 = both, 2 = the player only, 3 = an enemy, 4 = the partner only) tells the player from the partner by the unit's kind (FUN_006A7C20: kind +0xE30 == 2 = the AI partner): the stock Jessica is kind 2, the
+ * captured second human is kind 1, so two humans inside were two "players" (word 2: 31_045_2 WaitPartner, message 82 "Jessica, what are you waiting for?!", for ever). During the call the second human (slot 1) is
+ * the partner (kind 2, back right after) = the stock answer for a player and a partner inside. */
+#define IA_FN_ELEV 0x64F3A0u
+static hk_t hk_elev;
+static void (FC *orig_elev)(unsigned, unsigned);
+static volatile LONG ia_n_elev;
+static volatile int ia_sw_elev = 1;   /* `cap ia elev 0|1` */
+static volatile unsigned ia_elev_last = 99;
+static void FC hook_elev(unsigned self, unsigned edx)
+{
+    unsigned ub = 0;
+    if (ia_live && ia_sw_zone && ia_sw_elev) {
+        ub = unit_by_slot(1u);
+        if (ub < 0x10000u || rd32(ub + 0xE30u) != 1u || unit_by_slot(0u) < 0x10000u)
+            ub = 0;
+    }
+    if (ub)
+        wr32(ub + 0xE30u, 2u);
+    orig_elev(self, edx);
+    if (ub) {
+        static volatile LONG elog;
+        unsigned w = rd32(self + 0xFC8u);
+        wr32(ub + 0xE30u, 1u);
+        InterlockedIncrement(&ia_n_elev);
+        if (w != ia_elev_last && InterlockedIncrement(&elog) <= 40)
+            r1_log("interact: lift %08x who-is-inside word %u (the second human counts as the partner while it is made)", self, w);
+        ia_elev_last = w;
+    }
 }
 
 /* LAB (fix026i): `cap ia sprprobe 1` puts a counting stub in front of every virtual function (slots 0..31) of uGUI_ActionIcon (vtable 0x107FF90): per slot, how often it runs while which viewport
@@ -2380,14 +2425,18 @@ static void hold_pass(int i, capu_t *c, DWORD now)
 #define UL_FN 0x6AE390u
 static volatile int unlock_on = 1;
 static volatile LONG unlock_n, unlock_refused;
-static DWORD unlock_t[MAXCAP];
+static DWORD unlock_t[MAXCAP], lock_since[MAXCAP];   /* tick of the last unlock call, tick the lock bit (E1C bit 2) was first seen on (0 = off) */
 static int unlock_ok = -1;
 typedef void(__attribute__((thiscall)) *unlock_fn)(void *unit);
 static void lock_pass(int i, capu_t *c, DWORD now)
 {
     static const unsigned char pro[10] = {0x53, 0x56, 0x8B, 0xF1, 0x8B, 0x9E, 0x1C, 0x0E, 0x00, 0x00};
     unsigned e = rd32(c->unit + 0xE1C);
-    if (!ck_unlock_wanted(unlock_on, e, rd32(c->unit + 0xE2C), capture_own_effective(), rd32(c->unit + 0xE30), split_is_active() && !blocked && !capture_wbox_p2() && !ia_wbox_event_active(c), unlock_t[i] ? now - unlock_t[i] : 100000u))
+    if (!(e & 4u))
+        lock_since[i] = 0;
+    else if (!lock_since[i])
+        lock_since[i] = now | 1;
+    if (!ck_unlock_wanted(unlock_on, e, rd32(c->unit + 0xE2C), capture_own_effective(), rd32(c->unit + 0xE30), split_is_active() && !blocked && !capture_wbox_p2() && !ia_wbox_event_active(c), unlock_t[i] ? now - unlock_t[i] : 100000u, lock_since[i] ? now - lock_since[i] : 0u))
         return;
     unlock_t[i] = now | 1;
     if (unlock_ok < 0) {
@@ -2405,6 +2454,35 @@ static void lock_pass(int i, capu_t *c, DWORD now)
     if (n <= 12)
         r1_log("capture: the story locked the second human (unit %08x, slot field %u): E1C %08x F44 %08x lower state %u (ThinkOff %s): the stock unlock -> E1C %08x F44 %08x lower state %u (#%ld)", c->unit, rd32(c->unit + 0xE2C), e, f44, st,
                th_t0[i] ? "on" : "off", rd32(c->unit + 0xE1C), rd32(c->unit + 0xF44), rd32(rd32(c->unit + 0xE80) + 0x3C), (long)n);
+}
+/* rel032 LAB (tester item 1): `cap mtrace 0|1` (env REV1_MTRACE=1) logs every change of a captured human's lower state index, layer-0 motion id, the story-lock bits and the story's per-chara
+ * "motion ended" bytes (sPcsManager [0x116A34C] + 0xF84 + sidx * 0x11 + chara, sidx = [pm + 0x24]) with a millisecond time, 400 lines at most. Inert unless asked. */
+static volatile int mtrace_on = 0;
+static volatile LONG mtrace_n;
+static void mtrace_pass(int i, capu_t *c)
+{
+    static unsigned last[MAXCAP][6];
+    static DWORD t0;
+    if (!mtrace_on)
+        return;
+    unsigned mgr = rd32(c->unit + 0xE80), idx = mgr ? rd32(mgr + 0x3C) : 99, l0 = rd32(c->unit + 0x2D4) & 0xFFFF, e1c = rd32(c->unit + 0xE1C), f3c = rd32(c->unit + 0xF3C), pm = rd32(0x116A34Cu);
+    unsigned char e0 = 9, e1 = 9;
+    if (pm > 0x10000) {
+        unsigned si = rd32(pm + 0x24), base = pm + 0xF84u + si * 0x11u;
+        if (si < 16) {
+            r1_safe_read((void *)(uintptr_t)(base + 0), &e0, 1);
+            r1_safe_read((void *)(uintptr_t)(base + 1), &e1, 1);
+        }
+    }
+    unsigned cur[6] = {idx, l0, (e1c >> 2) & 1, (f3c >> 1) & 1, e0, e1};
+    if (!memcmp(cur, last[i], sizeof cur))
+        return;
+    memcpy(last[i], cur, sizeof cur);
+    if (!t0) t0 = GetTickCount();
+    LONG n = InterlockedIncrement(&mtrace_n);
+    if (n <= 400)
+        r1_log("mtrace: unit %08x slot %u t=%lu ms: lower state %u, layer-0 motion %04x, story lock (E1C bit 2) %u, F3C bit 1 %u, pcs motion-ended chara0 %u chara1 %u; F44 %08x, pos (%.0f, %.0f, %.0f)", c->unit, rd32(c->unit + 0xE2C),
+               (unsigned long)(GetTickCount() - t0), idx, l0, cur[2], cur[3], e0, e1, rd32(c->unit + 0xF44), (double)rdf_(c->unit + 0x40), (double)rdf_(c->unit + 0x44), (double)rdf_(c->unit + 0x48));
 }
 static void __attribute__((thiscall)) hook_setkind(void *self, int v)
 {
@@ -2441,8 +2519,8 @@ static void __attribute__((thiscall)) hook_setkind(void *self, int v)
  * Rule: while the story's move is on a captured human whose ThinkOff was refused (th_t0 set), the question "has he arrived" is answered yes when he stands within ARR_NEAR units of the goal (the stock test
  * with range 0 never says so) or when ARR_MS have passed since the move began (the next scene step places him itself: Transfer / Hosei). `cap arrive 0|1`. */
 #define IA_FN_ARR 0x6B1D10u
-#define ARR_MS 8000u
-#define ARR_NEAR 250.0f
+#define ARR_MS 20000u   /* rel032: was 8000 (the tester was "teleported next to Chris" while still on his way to the story's goal) */
+#define ARR_NEAR 350.0f
 static hk_t hk_arr;
 static unsigned (FC *orig_arr)(unsigned, unsigned, float);
 static volatile int arrive_on = 1;
@@ -2490,6 +2568,7 @@ static int hooks_install(void)
     static const unsigned char b_think[] = {0x56, 0x8B, 0xF1, 0x8B, 0x4E, 0x30};
     static const unsigned char b_own[] = {0x8B, 0x81, 0xF4, 0x00, 0x00, 0x00};
     int ok = 1;
+    if (getenv("REV1_MTRACE")) mtrace_on = 1;
     ok &= hook_install(&hk_pd, AD.fn_padData, b_pd, 6, (void *)hook_padData);
     ok &= hook_install(&hk_v8, AD.fn_v8, b_v89, 9, (void *)hook_v8);
     ok &= hook_install(&hk_v9, AD.fn_v9, b_v89, 9, (void *)hook_v9);
@@ -2516,6 +2595,13 @@ static int hooks_install(void)
             orig_act = (void (FC *)(unsigned))hk_act.tramp;
         else
             r1_log("capture: the action-command hook is NOT installed (bytes differ): the second human's buttons are not read for objects");
+    }
+    {   /* rel032, optional: the lift's who-is-inside word with two humans (3-1 elevator) */
+        static const unsigned char b_elev[] = {0x55, 0x57, 0x8B, 0xF9, 0x33, 0xED, 0x39, 0xAF, 0x38, 0x0F, 0x00, 0x00};
+        if (hook_install(&hk_elev, IA_FN_ELEV, b_elev, 12, (void *)hook_elev))
+            orig_elev = (void (FC *)(unsigned, unsigned))hk_elev.tramp;
+        else
+            r1_log("capture: the lift hook is NOT installed (bytes differ): two humans in the 3-1 lift stay two players");
     }
     {   /* fix026i, optional: the story zones answer for both local humans (class bit aliasing) */
         static const unsigned char b_zone[] = {0x83, 0xEC, 0x08, 0xA1, 0x14, 0x91, 0x16, 0x01};
@@ -2583,6 +2669,7 @@ static void hooks_remove(void)
     hook_remove(&hk_act);
     hook_remove(&hk_zone);
     hook_remove(&hk_hcc);
+    hook_remove(&hk_elev);
     hook_remove(&hk_arr);
     if (drw_on) {   /* the sprite vtables back */
         DWORD old;
@@ -3008,6 +3095,7 @@ void capture_frame(void)
         if (!c->active || !c->flip) continue;
         hold_pass(i, c, GetTickCount());
         lock_pass(i, c, GetTickCount());
+        mtrace_pass(i, c);
         if (i == 0)
             coll_pass();
         unsigned th = rd32(c->unit + 0xFA4), ct = rd32(c->ctl_obj + 0x34), kd = rd32(c->unit + 0xE30), tm = th ? rd32(th + 0x34) : 1;
@@ -3396,6 +3484,9 @@ void capture_cmd(const char *arg, char *out, int size)
     } else if (!strcmp(sub, "collmirror")) {   /* rel027y: collmirror 0|1: the second human's collision values follow the first human's (default 1; 0 = stock, lab A/B) */
         if (a[0]) coll_mirror_on = atoi(a) != 0;
         snprintf(out, size, "collision mirror %s: %ld writes, %ld passes", coll_mirror_on ? "on" : "OFF", (long)coll_mirror_writes, (long)coll_mirror_frames);
+    } else if (!strcmp(sub, "mtrace")) {   /* rel032 LAB: mtrace 0|1 */
+        if (a[0]) mtrace_on = atoi(a) != 0, mtrace_n = 0;
+        snprintf(out, size, "mtrace %s, lines %ld", mtrace_on ? "on" : "off", (long)mtrace_n);
     } else if (!strcmp(sub, "arrive")) {   /* rel031 A: arrive 0|1: the story's walk of a captured human counts as arrived (default 1; 0 = stock, lab A/B) */
         if (a[0]) arrive_on = atoi(a) != 0;
         snprintf(out, size, "story-walk arrival %s (hook %s): %ld answers (near %ld, time %ld)", arrive_on ? "on" : "OFF", hk_arr.on ? "in" : "not in", (long)arrive_n, (long)arrive_near_n, (long)arrive_time_n);
@@ -3445,6 +3536,8 @@ void capture_cmd(const char *arg, char *out, int size)
             ia_sw_obj = atoi(b) != 0;
         else if (!strcmp(a, "own") && b[0])   /* LAB (fix026i): command ownership of the central update (0 = the old behaviour: every command reacts to the pad of the running context) */
             ia_sw_own = atoi(b) != 0;
+        else if (!strcmp(a, "elev") && b[0])   /* LAB (rel032): the lift counts the second human as the partner (default 1; 0 = stock split behaviour) */
+            ia_sw_elev = atoi(b) != 0;
         else if (!strcmp(a, "d2p") && b[0])   /* LAB (rel029a): two-person door assist (the second human joins / starts) on / off */
             ia_sw_d2p = atoi(b) != 0;
         else if (!strcmp(a, "mgrdiag") && b[0]) {   /* LAB (rel029a): `cap ia mgrdiag 1` = replay the action manager's player-list tests in the other human's context (first 12 passes) */

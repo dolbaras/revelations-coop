@@ -47,11 +47,29 @@ static inline int ck_hold_release(int on, int story_wait, int play_view, int idx
 }
 
 /* rel027p: the story's LOCK of the second human (FUN_006B3B80: E1C |= 4) is lifted in the plain play view. unlock_on = switch, e1c = unit+0xE1C, slot = unit slot field, own = the own slot, kind = unit+0xE30,
- * play = the split view is drawing (no movie / scene camera / pause), since_ms = time since the last unlock call of this unit. Never the own human, never the dead (E1C bit 0), only a human (kind 1). */
-static inline int ck_unlock_wanted(int unlock_on, unsigned e1c, unsigned slot, int own, unsigned kind, int play, unsigned since_ms)
+ * play = the split view is drawing (no movie / scene camera / pause), since_ms = time since the last unlock call of this unit, lock_age_ms = how long the lock bit has been on (rel032, tester item 1: a scene
+ * (demo FSM) locks both humans and starts its whole-view camera about 1 s later; unlocking the second human inside that second left him in MoveState where the scene's own motion (Jessica helping Chris
+ * up, motion 3861) was overwritten by his idle and the script waited for ever for his "motion ended": a lock younger than CK_LOCK_GRACE_MS stays). Never the own human, never the dead (E1C bit 0), only a human (kind 1). */
+#define CK_LOCK_GRACE_MS 3000u
+static inline int ck_unlock_wanted(int unlock_on, unsigned e1c, unsigned slot, int own, unsigned kind, int play, unsigned since_ms, unsigned lock_age_ms)
 {
     if (!unlock_on || !play || !(e1c & 4u) || (e1c & 1u) || slot > 1 || (int)slot == own || kind != 1) return 0;
-    return since_ms >= 500u;
+    return since_ms >= 500u && lock_age_ms >= CK_LOCK_GRACE_MS;
+}
+
+/* rel032 (tester item 6, 3-1 stairs: no Hunters): the result word of a story zone is the OR of the class bits of the humans inside (Parker 4, Jessica 8 ...). The stock zones carry ONE class
+ * (mask = shape+0xBC) and the story tests the result with equality (31_00_event_s400_lobby_sce: HitPlayer[0] == 4 starts the Hunters scene 31_038). The aliasing of the two local humans added the OTHER
+ * human's bit to the word (4 -> 12), so `== 4` never held. A zone whose own mask has exactly one of the two human classes reports that class only, whichever human is inside (what the stock game says
+ * with one human); a zone with both or neither keeps the old aliasing (each human's hit also counts as the other's). w = result word, ba / bb = the two humans' class bits, mask = the zone's own mask. */
+static inline unsigned ck_zone_result(unsigned w, unsigned ba, unsigned bb, unsigned mask)
+{
+    unsigned both = ba | bb;
+    if (!(w & both)) return w;
+    if ((mask & ba) && !(mask & bb)) return (w & ~both) | ba;
+    if ((mask & bb) && !(mask & ba)) return (w & ~both) | bb;
+    if ((w & ba) && !(w & bb)) return w | bb;
+    if ((w & bb) && !(w & ba)) return w | ba;
+    return w;
 }
 
 #endif

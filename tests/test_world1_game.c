@@ -1065,14 +1065,20 @@ static void t_puppet_credit(void)
     CHECK(ck_hold_release(1, 0, 1, 0, 5000, 100000) == 0, "hold: without the story's ThinkOff on him nothing is touched (the interactions' own waits)");
     CHECK(ck_hold_release(1, 1, 0, 0, 5000, 100000) == 0, "hold: not in a movie / scene camera / pause view");
     CHECK(ck_hold_release(0, 1, 1, 0, 5000, 100000) == 0, "hold: switched off (lab A/B)");
-    CHECK(ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 1, 100000) == 1, "unlock: the second human locked by the story (E1C bit 2) in the play view");
-    CHECK(ck_unlock_wanted(1, 0x4000008a, 1, 0, 1, 1, 100000) == 0, "unlock: no lock bit (the plain ThinkOff hold): nothing is touched");
-    CHECK(ck_unlock_wanted(1, 0x4000008e, 0, 0, 1, 1, 100000) == 0, "unlock: never the own human");
-    CHECK(ck_unlock_wanted(1, 0x4000008f, 1, 0, 1, 1, 100000) == 0, "unlock: never a dead one");
-    CHECK(ck_unlock_wanted(1, 0x4000008e, 1, 0, 2, 1, 100000) == 0, "unlock: only a human (kind 1)");
-    CHECK(ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 0, 100000) == 0, "unlock: not in a movie / scene camera / pause view");
-    CHECK(ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 1, 400) == 0 && ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 1, 500) == 1, "unlock: at most every 500 ms");
-    CHECK(ck_unlock_wanted(0, 0x4000008e, 1, 0, 1, 1, 100000) == 0, "unlock: switched off (lab A/B)");
+    CHECK(ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 1, 100000, 100000) == 1, "unlock: the second human locked by the story (E1C bit 2) in the play view");
+    CHECK(ck_unlock_wanted(1, 0x4000008a, 1, 0, 1, 1, 100000, 100000) == 0, "unlock: no lock bit (the plain ThinkOff hold): nothing is touched");
+    CHECK(ck_unlock_wanted(1, 0x4000008e, 0, 0, 1, 1, 100000, 100000) == 0, "unlock: never the own human");
+    CHECK(ck_unlock_wanted(1, 0x4000008f, 1, 0, 1, 1, 100000, 100000) == 0, "unlock: never a dead one");
+    CHECK(ck_unlock_wanted(1, 0x4000008e, 1, 0, 2, 1, 100000, 100000) == 0, "unlock: only a human (kind 1)");
+    CHECK(ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 0, 100000, 100000) == 0, "unlock: not in a movie / scene camera / pause view");
+    CHECK(ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 1, 400, 100000) == 0 && ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 1, 500, 100000) == 1, "unlock: at most every 500 ms");
+    CHECK(ck_unlock_wanted(0, 0x4000008e, 1, 0, 1, 1, 100000, 100000) == 0, "unlock: switched off (lab A/B)");
+    CHECK(ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 1, 100000, 1000) == 0 && ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 1, 100000, CK_LOCK_GRACE_MS) == 1, "unlock: a young lock (a scene's own, its camera starts within a second) stays");
+    /* rel032 item 6: the zone result word (Parker 4, Jessica 8): a one-class zone reports its class only (the Hunters scene tests HitPlayer == 4) */
+    CHECK(ck_zone_result(4, 4, 8, 4) == 4 && ck_zone_result(8, 4, 8, 4) == 4 && ck_zone_result(12, 4, 8, 4) == 4, "zone: a Parker-only zone reports 4 whichever human is inside (not 12)");
+    CHECK(ck_zone_result(8, 4, 8, 8) == 8 && ck_zone_result(4, 4, 8, 8) == 8, "zone: a Jessica-only zone reports 8");
+    CHECK(ck_zone_result(4, 4, 8, 12) == 12 && ck_zone_result(8, 4, 8, 12) == 12 && ck_zone_result(12, 4, 8, 12) == 12, "zone: a two-class zone: each human's hit counts as the other's (old aliasing)");
+    CHECK(ck_zone_result(4, 4, 8, 0) == 12 && ck_zone_result(2, 4, 8, 4) == 2 && ck_zone_result(6, 4, 8, 4) == 6, "zone: unreadable mask = old aliasing; other classes' bits stay untouched");
 }
 
 /* rev1 live 10 (task 2): the barn key's SF 4864. AddItem calls FUN_00721F90(code, 1), which stores a key item's flag (rKeyItem table of game\episode\setup:
