@@ -97,6 +97,49 @@ static inline int sc_want_enter(const sc_enter_in *in)
     return 1;
 }
 
+/* rel033 (issue #3, Episode 1-3 after "OK. I'll see what I can find here."): the STORY puts the Genesis into the second human's hand (the bag's current slot 0xE) and
+ * the old enter rule took "the Genesis in his hand" for his own use at once (the lock of the scene ends, his pad bit 4 comes up, the exchange starts): the pads and halves were swapped for as
+ * long as the story's equip lasted (until he changed the weapon with the knife button) = camera glitch on both halves and the first human's action button dead (his pad context was the other
+ * slot's). The Genesis in hand is the hold-to-use kind in the control schemes 0 / 1 (and the keyboard): there the bag's current slot says nothing, only his button does. In the toggle
+ * schemes (2 / 3 / 5: FUN_00888780, the D-pad-up style button = logical bit 4 of Pad[user]+0x15C) the Genesis in hand counts only when HE put it there. */
+#define SC_TOGGLE_BTN 0x10u    /* the game's logical bit 4 of Pad[user]+0x15C: the Genesis toggle of the schemes 2 / 3 / 5 (live: D-pad up, 2026-12-06) */
+#define SC_CUR_BTN_MS 600u     /* his toggle button counts as the cause of a change of the bag's current slot within this time */
+static inline int sc_scheme_toggle(unsigned scheme) { return scheme == 2 || scheme == 3 || scheme == 5; }
+
+typedef struct {
+    uint32_t bag;       /* the bag object the tracker belongs to (a new bag after every load) */
+    int known;          /* a sample of this bag exists (its first sample cannot tell who put the Genesis in his hand) */
+    int gen;            /* the last sample: the bag's current slot is the Genesis */
+    int by_him;         /* the Genesis in his hand was put there by his own toggle button */
+    int btn_seen;
+    uint32_t btn_t;     /* the last time his toggle button was seen down */
+    unsigned story_equips, own_toggles;
+} sc_cur_t;
+
+/* one frame's sample: cur_genesis = the bag's current slot is the Genesis, btn = his toggle button is down now. Returns 1 while the Genesis in his hand is his own doing.
+ * The change of the state is reported in *edge: 0 none, 1 = the story's equip (no button of his), 2 = his own toggle. */
+static inline int sc_cur_sample(sc_cur_t *c, uint32_t bag, int cur_genesis, int btn, uint32_t now, int *edge)
+{
+    if (edge) *edge = 0;
+    if (btn) c->btn_t = now, c->btn_seen = 1;
+    if (bag != c->bag) {
+        c->bag = bag, c->known = 0, c->gen = 0, c->by_him = 0;
+    }
+    if (!bag) return 0;
+    if (!cur_genesis) {
+        c->gen = 0, c->by_him = 0, c->known = 1;
+        return 0;
+    }
+    if (!c->gen) {   /* the Genesis became the current slot (or it already was when this bag was first seen: a load / carry-over, never his press) */
+        c->by_him = c->known && c->btn_seen && now - c->btn_t <= SC_CUR_BTN_MS;
+        if (c->by_him) c->own_toggles++;
+        else c->story_equips++;
+        if (edge) *edge = c->by_him ? 2 : 1;
+    }
+    c->gen = 1, c->known = 1;
+    return c->by_him;
+}
+
 typedef struct {
     int on;
     int quiet;

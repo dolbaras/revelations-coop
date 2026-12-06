@@ -217,6 +217,101 @@ static void t_enter_leave(void)
     l.story_camera = 0;
 }
 
+/* rel033 (issue #3, Episode 1-3): the Genesis in the second human's hand starts the exchange only when HE put it there */
+static int cur_hold_rule(const sc_cur_t *c, int toggle_scheme, int lb_held, uint32_t bag, int cur_is_genesis)
+{   /* scan1.c's p2_hold: the hold button of the schemes 0 / 1, or (toggle schemes) the Genesis that his own button put in his hand */
+    return lb_held || (toggle_scheme && bag && bag == c->bag && c->gen && c->by_him && cur_is_genesis);
+}
+static void t_cur(void)
+{
+    CHECK(sc_scheme_toggle(2) && sc_scheme_toggle(3) && sc_scheme_toggle(5));
+    CHECK(!sc_scheme_toggle(0) && !sc_scheme_toggle(1) && !sc_scheme_toggle(4) && !sc_scheme_toggle(6) && !sc_scheme_toggle(99));
+    sc_cur_t c;
+    int edge;
+    /* the story's equip (tester's log: no button of his): never his use, in every scheme, for as long as it lasts */
+    memset(&c, 0, sizeof c);
+    uint32_t t = 1000;
+    for (int i = 0; i < 100; i++, t += 16) CHECK(sc_cur_sample(&c, 0x2493fe60u, 0, 0, t, &edge) == 0 && edge == 0);
+    CHECK(sc_cur_sample(&c, 0x2493fe60u, 1, 0, t, &edge) == 0 && edge == 1);
+    for (int i = 0; i < 300; i++, t += 16) {
+        CHECK(sc_cur_sample(&c, 0x2493fe60u, 1, 0, t, &edge) == 0 && edge == 0);
+        CHECK(!cur_hold_rule(&c, 1, 0, 0x2493fe60u, 1));   /* toggle scheme: no exchange */
+        CHECK(!cur_hold_rule(&c, 0, 0, 0x2493fe60u, 1));   /* hold scheme: no exchange */
+        CHECK(cur_hold_rule(&c, 0, 1, 0x2493fe60u, 1));    /* the hold button itself still starts it */
+    }
+    CHECK(c.story_equips == 1 && c.own_toggles == 0);
+    /* an old press (> SC_CUR_BTN_MS before) does not make a later equip his */
+    memset(&c, 0, sizeof c);
+    t = 5000;
+    sc_cur_sample(&c, 7, 0, 0, t, &edge);
+    sc_cur_sample(&c, 7, 0, 1, t += 16, &edge);
+    sc_cur_sample(&c, 7, 0, 0, t += 16, &edge);
+    CHECK(sc_cur_sample(&c, 7, 1, 0, t + SC_CUR_BTN_MS + 1, &edge) == 0 && edge == 1);
+    /* his own toggle: the button comes up, the weapon changes a frame or two later; the exchange rule holds while the Genesis is in his hand */
+    memset(&c, 0, sizeof c);
+    t = 9000;
+    for (int i = 0; i < 20; i++, t += 16) sc_cur_sample(&c, 9, 0, 0, t, &edge);
+    sc_cur_sample(&c, 9, 0, 1, t += 16, &edge);
+    sc_cur_sample(&c, 9, 0, 1, t += 16, &edge);
+    CHECK(sc_cur_sample(&c, 9, 1, 1, t += 16, &edge) == 1 && edge == 2);   /* the press that changed the slot */
+    CHECK(cur_hold_rule(&c, 1, 0, 9, 1));
+    for (int i = 0; i < 200; i++, t += 16) CHECK(sc_cur_sample(&c, 9, 1, 0, t, &edge) == 1 && edge == 0 && cur_hold_rule(&c, 1, 0, 9, 1));
+    /* the button released first and the slot changed afterwards (the unit's phase after the poll) */
+    memset(&c, 0, sizeof c);
+    t = 20000;
+    for (int i = 0; i < 5; i++, t += 16) sc_cur_sample(&c, 9, 0, 0, t, &edge);
+    sc_cur_sample(&c, 9, 0, 1, t += 16, &edge);
+    sc_cur_sample(&c, 9, 0, 0, t += 16, &edge);
+    CHECK(sc_cur_sample(&c, 9, 1, 0, t += 16, &edge) == 1 && edge == 2);
+    /* toggled off, then the story equips: the story's again */
+    CHECK(sc_cur_sample(&c, 9, 0, 1, t += 16, &edge) == 0);
+    for (int i = 0; i < 100; i++, t += 16) sc_cur_sample(&c, 9, 0, 0, t, &edge);
+    CHECK(sc_cur_sample(&c, 9, 1, 0, t, &edge) == 0 && edge == 1);
+    /* a bag already at the Genesis when first seen (a load): not his press, even with a button down; a new bag resets everything */
+    memset(&c, 0, sizeof c);
+    CHECK(sc_cur_sample(&c, 11, 1, 1, 100, &edge) == 0 && edge == 1);
+    CHECK(sc_cur_sample(&c, 12, 0, 0, 200, &edge) == 0 && !c.gen && !c.by_him);
+    sc_cur_sample(&c, 12, 0, 1, 210, &edge);
+    CHECK(sc_cur_sample(&c, 12, 1, 1, 220, &edge) == 1 && edge == 2);
+    CHECK(sc_cur_sample(&c, 13, 1, 0, 300, &edge) == 0 && edge == 1 && c.bag == 13);   /* the new bag, already at the Genesis */
+    CHECK(sc_cur_sample(&c, 0, 1, 1, 400, &edge) == 0 && edge == 0 && c.bag == 0);     /* no bag: nothing */
+    /* the whole exchange cycle of the story's equip in a hold scheme: no start; his LB hold starts it; after the release the aim state is gone and the exchange ends although the bag's slot stays at the Genesis */
+    {
+        memset(&c, 0, sizeof c);
+        sc_x_t x;
+        memset(&x, 0, sizeof x);
+        uint32_t now = 1000;
+        int enters = 0, leaves = 0, lb = 0, aim = 0;
+        for (int f = 0; f < 3000; f++, now += 16) {
+            if (f == 100) {   /* the story equips him */
+            }
+            int cur_g = f >= 100;
+            if (f == 1500) lb = 1;
+            if (f == 1700) lb = 0;
+            aim = lb && f >= 1500 + 40;   /* the Genesis aim state follows the hold after about 0.7 s */
+            sc_cur_sample(&c, 5, cur_g, 0, now, &edge);
+            if (!x.on) {
+                sc_enter_in in;
+                memset(&in, 0, sizeof in);
+                in.split_ok = 1, in.p2_present = 1, in.p2_has = 1, in.p2_allowed = 1, in.p2_hold = cur_hold_rule(&c, 0, lb, 5, cur_g), in.now = now;
+                if (sc_want_enter(&in)) {
+                    sc_x_begin(&x, now), enters++;
+                    CHECK(f >= 1500);
+                }
+            } else {
+                sc_leave_in l;
+                memset(&l, 0, sizeof l);
+                l.p2_present = 1, l.p2_genesis = aim, l.p2_hold = lb;   /* scan1.c: hold scheme = the aim state only */
+                if (sc_x_want_leave(&x, &l, now)) {
+                    x.on = 0, leaves++;
+                    CHECK(f > 1700);
+                }
+            }
+        }
+        CHECK(enters == 1 && leaves == 1 && !x.on);
+    }
+}
+
 /* the reward of the stock close (FUN_007A5770): 100 and room -> a herb; the rate reset unless story mode; story mode: one herb (latch) */
 typedef struct { int rate, latch, story; uint32_t gui; } game_t;
 static int stock_close(game_t *g)
@@ -785,6 +880,7 @@ int main(void)
     t_give();
     t_rate_shared();
     t_enter_leave();
+    t_cur();
     t_gauge();
     t_x_model();
     t_wire();

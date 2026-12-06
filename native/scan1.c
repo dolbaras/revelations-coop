@@ -160,6 +160,8 @@ static uint8_t g_src_epoch;            /* the level instance of that pass (a val
 static int g_x_slot = -1;              /* the character of the exchange */
 static uint32_t g_x_last_end;
 static int g_x_ended;
+static sc_cur_t C2;                    /* rel033: who put the Genesis into the second human's hand (his toggle button, or the story) */
+static int g_enter_toggle, g_x_toggle; /* the exchange's start rule saw a toggle scheme / the running exchange was started in one */
 static uint32_t g_last_give;
 static struct { unsigned x_enters, x_leaves, x_refused_busy, reveal_hooked, reveal_sent, reveal_send_fail, reveal_dup_local, rx, rx_bad, rx_applied, rx_param, rx_wait, rx_drop[8];
                 unsigned give_tries, give_passes, rate_asks, rate_shared; } S;
@@ -214,10 +216,12 @@ static float rdf(uint32_t a)
     return v;
 }
 static int unit_in_play(uint32_t u) { return u && (rd32(u + 0xC) & 0xC00u) == 0xC00u; }
-static int unit_in_genesis(uint32_t u)   /* the Genesis aim state, or the scanner in the hand */
+/* rel033: the Genesis aim state; in the toggle schemes (2 / 3 / 5) also the scanner in the hand (the bag's current slot). In the hold schemes (0 / 1, keyboard) the bag's current slot
+ * says nothing: the story's own equip leaves it at the Genesis for good (issue #3, Episode 1-3), only the aim state is the use. */
+static int unit_in_genesis_s(uint32_t u, int toggle)
 {
     uint32_t b = bag_of(u), st = u ? rd32(u + SC_U_UPPER) : 0;
-    return (b && rd32(b + SC_BAG_CUR) == SC_GENESIS_INDEX) || (st && rd32(st) == SCA_GENESIS_STATE);
+    return (toggle && b && rd32(b + SC_BAG_CUR) == SC_GENESIS_INDEX) || (st && rd32(st) == SCA_GENESIS_STATE);
 }
 static uint32_t scanner_gui(void)
 {
@@ -246,6 +250,17 @@ static uint32_t pad_data(unsigned slot)
 {
     uint32_t gp = rd32(R1_GAMEPAD_PTR);
     return gp && slot < 2 ? gp + SC_PAD_DATA + 0x90u * slot : 0;
+}
+static unsigned pad_scheme(unsigned slot)   /* PadData+0x10 of the game user (99 = unknown) */
+{
+    uint32_t pd = pad_data(slot);
+    return pd ? rd32(pd + 0x10) : 99u;
+}
+static int slot_toggle(unsigned slot) { return sc_scheme_toggle(pad_scheme(slot)); }
+static uint32_t pad_logical(unsigned slot)   /* sGamePad + 0x3C + 0x2CC * user + 0x15C: the game's logical buttons of the user (bit 4 = the Genesis toggle of the schemes 2 / 3 / 5) */
+{
+    uint32_t gp = rd32(R1_GAMEPAD_PTR);
+    return gp && slot < 2 ? rd32(gp + 0x198u + 0x2CCu * slot) : 0;
 }
 
 /* ---------------------------------------------------------------- mode */
@@ -524,6 +539,25 @@ static int p2_holds_genesis_button_on(unsigned slot)   /* slot = the game user h
     return (*(unsigned short *)gp & mask) != 0;
 }
 static int p2_holds_genesis_button(void) { return p2_holds_genesis_button_on(1); }
+/* rel033: every frame of a split game (no exchange running: his pad is game user 1): who put the Genesis into the second human's hand. Only the toggle schemes use the answer. */
+static void cur_pass(int mode)
+{
+    if (mode != SC_MODE_SPLIT || X.on) return;
+    int s2 = second_human_slot();
+    if (s2 < 0) return;
+    uint32_t u2 = unit_of_slot((unsigned)s2), b2 = bag_of(u2);
+    if (!u2 || !b2) return;
+    int edge = 0;
+    uint32_t now = GetTickCount();
+    sc_cur_sample(&C2, b2, rd32(b2 + SC_BAG_CUR) == SC_GENESIS_INDEX, (pad_logical(1) & SC_TOGGLE_BTN) != 0, now, &edge);
+    if (edge) {
+        uint32_t pd = pad_data(1);
+        slog("split: the second human's bag now has the Genesis in his hand (bag %08x): %s (pad scheme %u, toggle scheme %d, his toggle button %d, allowed bit %d, E1C %08x, F44 %08x, F3C %08x)%s",
+             (unsigned)b2, edge == 2 ? "by his own toggle button" : "NOT by his button (the story's equip)", pad_scheme(1), slot_toggle(1), (pad_logical(1) & SC_TOGGLE_BTN) != 0, pd && (rd32(pd + 8) & 0x10u),
+             (unsigned)rd32(u2 + 0xE1C), (unsigned)rd32(u2 + SC_U_F44), (unsigned)rd32(u2 + 0xF3C),
+             edge == 2 ? "" : ": it starts no Genesis exchange (hold button of the schemes 0 / 1 or his own toggle only)");
+    }
+}
 int ALIGNED scan1_split_hook(int op)
 {
     uint32_t now = GetTickCount();
@@ -538,11 +572,12 @@ int ALIGNED scan1_split_hook(int op)
         in.p2_present = u2 && unit_in_play(u2);
         in.p2_has = bag_has_genesis(bag_of(u2));
         in.p2_allowed = pd && (rd32(pd + 8) & 0x10u);
-        /* the hold button of control schemes 0 / 1 (FUN_0088BA50), or the Genesis already in his hand (schemes 2 / 3 / 5 toggle it like a weapon with D-pad up,
-         * FUN_00888780 -> FUN_006AF2D0 slot 0xE) */
+        /* the hold button of control schemes 0 / 1 (FUN_0088BA50), or the Genesis in his hand that HE put there (schemes 2 / 3 / 5 toggle it like a weapon with the D-pad
+         * up button, FUN_00888780 -> FUN_006AF2D0 slot 0xE). rel033: the story's own equip (Episode 1-3) is not his use: sc_cur_sample tells the two apart. */
         uint32_t b2 = bag_of(u2);
-        in.p2_hold = p2_holds_genesis_button() || (b2 && rd32(b2 + SC_BAG_CUR) == SC_GENESIS_INDEX);
-        in.p1_busy = (u1 && unit_in_genesis(u1)) || gui_running(scanner_gui());
+        int tog2 = slot_toggle(1);
+        in.p2_hold = p2_holds_genesis_button() || (tog2 && b2 && b2 == C2.bag && C2.gen && C2.by_him && rd32(b2 + SC_BAG_CUR) == SC_GENESIS_INDEX);
+        in.p1_busy = (u1 && unit_in_genesis_s(u1, slot_toggle(0))) || gui_running(scanner_gui());
         in.now = now, in.last_end = g_x_last_end, in.ever_ended = g_x_ended;
         int want = sc_want_enter(&in);
         if (!want && in.p2_present && in.p2_has && in.p2_allowed && in.p2_hold && in.p1_busy) {
@@ -560,11 +595,12 @@ int ALIGNED scan1_split_hook(int op)
                      rd32(u2 + SC_U_UPPER) ? rd32(rd32(u2 + SC_U_UPPER)) : 0, rd32(u2 + SC_U_F44), b2 ? rd32(b2 + SC_BAG_CUR) : 99);
             }
         }
-        if (want) g_x_slot = s2;
+        if (want) g_x_slot = s2, g_enter_toggle = tog2;
         return want;
     }
     if (op == SPLIT_XG_BEGIN) {
         sc_x_begin(&X, now);
+        g_x_toggle = g_enter_toggle;
         uint32_t gui = scanner_gui();
         int story = gui ? rd8(gui + SC_GUI_STORY) == 1 : sc_rate_shared(current_section());
         int rate = rate_read(), latch = gui ? rd8(gui + SC_GUI_LATCH) : 0, nr = rate, nl = latch;
@@ -583,7 +619,7 @@ int ALIGNED scan1_split_hook(int op)
         sc_leave_in in;
         memset(&in, 0, sizeof in);
         in.p2_present = u2 != 0;
-        in.p2_genesis = u2 && unit_in_genesis(u2);
+        in.p2_genesis = u2 && unit_in_genesis_s(u2, g_x_toggle);
         in.p2_view = u2 && (rd32(u2 + SC_U_F44) & 0x20000u);
         in.gui_open = gui_running(scanner_gui());
         uint32_t root = rd32(SCA_CAMROOT_PTR), m0 = root ? rd32(root + 0xCE0) : 0, v0 = root ? rd32(root + 0x30 + 4) : 0;
@@ -713,6 +749,7 @@ static void ALIGNED scan_frame(void)   /* lt.c calls it from its stub without a 
     give_pass(mode, now, 0);
     net_pass(mode, cs, me, now);
     fmask_pass(mode);
+    cur_pass(mode);
 }
 
 int scan1_init(void)
@@ -765,7 +802,7 @@ void ALIGNED scan_cmd(const char *arg, char *out, int size)
         uint32_t u2 = s2 >= 0 ? unit_of_slot((unsigned)s2) : 0, u1 = s2 >= 0 ? unit_of_slot((unsigned)(1 - s2)) : 0, pd = pad_data(1), b2 = bag_of(u2);
         snprintf(out, (size_t)size, "scan enterin: s2 %d u2 %08x in_play %d has %d allowed %d (pad1+8 %08x scheme %u) hold %d (bag cur %u genesis idx %u) p1 genesis %d gui run %d | exchange %s, last_end %u ago %u ms, g_ok %d on %d xon %d, u2 upper %08x F44 %08x",
                  s2, (unsigned)u2, u2 && unit_in_play(u2), bag_has_genesis(b2), pd && (rd32(pd + 8) & 0x10u), pd ? rd32(pd + 8) : 0, pd ? rd32(pd + 0x10) : 99, p2_holds_genesis_button(), b2 ? rd32(b2 + SC_BAG_CUR) : 99, (unsigned)SC_GENESIS_INDEX,
-                 u1 && unit_in_genesis(u1), gui_running(scanner_gui()), X.on ? "ON" : "idle", g_x_last_end, g_x_last_end ? (unsigned)(GetTickCount() - g_x_last_end) : 0, g_ok, g_on, g_x_on, u2 ? rd32(rd32(u2 + SC_U_UPPER) ? rd32(u2 + SC_U_UPPER) : 0) : 0, u2 ? rd32(u2 + SC_U_F44) : 0);
+                 u1 && unit_in_genesis_s(u1, slot_toggle(0)), gui_running(scanner_gui()), X.on ? "ON" : "idle", g_x_last_end, g_x_last_end ? (unsigned)(GetTickCount() - g_x_last_end) : 0, g_ok, g_on, g_x_on, u2 ? rd32(rd32(u2 + SC_U_UPPER) ? rd32(u2 + SC_U_UPPER) : 0) : 0, u2 ? rd32(u2 + SC_U_F44) : 0);
         return;
     }
     if (!strcmp(w, "who")) {
