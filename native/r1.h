@@ -2,7 +2,7 @@
 #define R1_H
 #include <windows.h>
 
-#define R1_VERSION "0.3.3"
+#define R1_VERSION "0.3.4"
 #define R1_PRODUCT "Resident Evil Revelations Co-op"   /* pausenative: the mod's name, shown with the version at the title and on the pause page */
 #define R1_URL "github.com/dolbaras/revelations-coop"
 
@@ -190,6 +190,12 @@ void puppet_cmd(const char *arg, char *out, int size);   /* console "net pad ...
 /* warp.c: developer tool, start the campaign at another section (console "warp <hex scene id>") */
 void warp_install(void);
 void warp_cmd(const char *arg, char *out, int size);
+/* rel034 Episode Select (menu.c): the record layer of warp.c for the product: arm a section id (0x91EESS00), the swap only for callers inside the start code, off */
+int warp_episode_arm(unsigned id);
+void warp_episode_off(const char *why);
+unsigned warp_episode_id(void);       /* the armed id, 0 = off */
+unsigned warp_episode_swaps(void);    /* lookups replaced since the arm */
+void warp_gate(unsigned lo, unsigned hi);   /* swap only callers (return addresses) inside [lo, hi]; 0 0 = every caller */
 void menu_test_set_addrs(unsigned vtable, unsigned expect_orig);
 void menu_test_set_mgr(unsigned vtable, unsigned expect_orig);   /* offline harness: another vtable / original update function */
 

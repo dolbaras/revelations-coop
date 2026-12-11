@@ -36,6 +36,8 @@ static int same_word_ok(int id, int lang)
     case L1T_PARTNER: return lang == 7 || lang == 8;                         /* "partner" (Polish, Dutch) */
     case L1T_PADS: return lang == 3 || lang == 8;                            /* "Gamepads" (German, Dutch) */
     case L1T_CARD_PAD: return lang == 8;                                     /* "Gamepad" (Dutch) */
+    case L1T_EPS_EPISODE: return lang == 3 || lang == 8;                     /* "Episode" (German, Dutch) */
+    case L1T_EPS_START: return lang == 3 || lang == 7;                       /* "Start" (German, Polish) */
     case L1T_PAD1: case L1T_PAD2: return lang == 3 || lang == 7 || lang == 8;   /* "Gamepad 1" */
     case L1T_LEG_OK: return lang != 5 && lang != 11 && lang != 12;          /* "OK": the game's own key legend says OK in these languages (Russian title menu: "(A) OK (B) Назад") */
     case L1T_SECS: return lang != 5 && lang != 6 && lang != 11 && lang != 12;   /* "%s s" */

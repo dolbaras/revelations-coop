@@ -871,6 +871,10 @@ void l1_strip_text(const l1_strip_in *in, int lang, char *out, size_t size, int 
     case L1G_SEC_BAD: snprintf(out, size, "%s", l1_text(L1T_SEC_BAD, lang)), k = L1S_WARN; break;
     case L1G_SOLO_WATCH: l1_fmt(out, size, l1_text(L1T_SOLO_WATCH, lang), name, NULL); break;   /* ep1-solo E3 */
     case L1G_SPLIT_SOLO: l1_fmt(out, size, l1_text(L1T_SPLIT_SOLO, lang), name, NULL); break;   /* rel028 (issue #3 Ep 1-3) */
+    case L1G_EPS_ARMED:   /* rel034: Episode Select waits for the Campaign start; name = "Episode 5 - Secrets Uncovered" */
+        l1_expand(l1_text(L1T_EPS_ARMED, lang), lang, b, sizeof b);
+        l1_fmt(out, size, b, name, NULL);
+        break;
     case L1G_CONT_ROLES:   /* rev1 live 16: the host's Continue put the co-op save's roles back */
         l1_expand(l1_text(L1T_CONT_ROLES, lang), lang, b, sizeof b);
         l1_fmt(out, size, b, name, NULL);

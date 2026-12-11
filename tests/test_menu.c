@@ -66,6 +66,17 @@ int testmode_pad_peek(int user, void *out)
     return 1;
 }
 static int g_swap_base;
+/* rel034: warp.c (Episode Select) is not linked into the harness: a recording stub */
+static unsigned g_w_id, g_w_swaps, g_w_arms, g_w_offs;
+static int g_inj_dik, g_inj_ms, g_inj_n;
+void inject_key(int dik, int ms) { g_inj_dik = dik, g_inj_ms = ms, g_inj_n++; }
+static int g_padhold_n, g_padhold_slot; static unsigned g_padhold_btn;
+void testmode_pad_hold(int slot, const void *gp, int ms) { (void)ms; g_padhold_n++, g_padhold_slot = slot, g_padhold_btn = ((const XINPUT_GAMEPAD *)gp)->wButtons; }
+int warp_episode_arm(unsigned id) { g_w_id = id; g_w_arms++; return id >> 24 == 0x91u; }
+void warp_episode_off(const char *why) { (void)why; if (g_w_id) g_w_offs++; g_w_id = 0; }
+unsigned warp_episode_id(void) { return g_w_id; }
+unsigned warp_episode_swaps(void) { return g_w_swaps; }
+void warp_gate(unsigned lo, unsigned hi) { (void)lo; (void)hi; }
 void testmode_pad_swap_base(int on) { g_swap_base = on != 0; }
 int testmode_pad_swap_base_get(void) { return g_swap_base; }
 void *steam_context(void) { return NULL; }
@@ -204,6 +215,7 @@ static void status(char *out, int size) { menu_cmd("status", out, size); }
 /* ---------------------------------------------------------------- the native row: fake singleton with the Title message table, fake AddItem, fake decide handler */
 extern void menu_test_set_native(unsigned sgui_ptr_va, void *additem);
 extern void menu_test_set_smain(unsigned smain_ptr_va);
+extern void menu_test_set_row2(int on);
 extern unsigned menu_test_act(void *page, unsigned cancel, unsigned mouse, void *orig);
 static unsigned g_sgui_ptr;
 static unsigned g_add_calls, g_add_args[9];
@@ -553,6 +565,154 @@ int main(void)
         menu_cmd("ev back", st, sizeof st);
         status(st, sizeof st);
         CHECK(strstr(st, "lobby closed"));
+
+        /* ---- rel034: the Episode Select row (a fifth row on the Campaign page: label 40 / help 41 of the Title bank, below the Co-Op row) and its screen. The old checks above run with the row switched off. */
+        {
+            static const unsigned idsE[] = {18, 19, 16};
+            char es[640];
+            menu_cmd("set armed=0", st, sizeof st);
+            frames(40);
+            menu_test_set_row2(1);
+            unsigned a0 = g_add_calls, ao = g_act_orig_calls;
+            unsigned char *pe = mk_pagen(3, idsE), *keep = g_obj;
+            g_obj = pe;
+            frames(2);
+            CHECK(g_add_calls == a0 + 2);                                  /* Co-Op Play, then Episode Select */
+            CHECK(g_add_args[0] == 40 && g_add_args[1] == 6 && g_add_args[2] == 41 && g_add_args[3] == 6 && g_add_args[4] == 0 && g_add_args[5] == 1 && g_add_args[6] == 0 && g_add_args[7] == 0);
+            CHECK(!strcmp((const char *)(size_t)tab[40], l1_text(L1T_EPS_ROW_LABEL, l1_lang_from_code("eng"))) && !strcmp((const char *)(size_t)tab[41], l1_text(L1T_EPS_ROW_HELP, l1_lang_from_code("eng"))));
+            CHECK(tab[39] == (unsigned)(size_t)invalid && tab[42] == (unsigned)(size_t)invalid);
+            {
+                unsigned cnt;
+                memcpy(&cnt, pe + 0x410, 4);
+                CHECK(cnt == 5);
+            }
+            menu_cmd("eps", es, sizeof es);
+            CHECK(strstr(es, "row added (index 4)") && strstr(es, "closed"));
+            frames(5);
+            CHECK(g_add_calls == a0 + 2);                                  /* not again while the count is five */
+            /* the Co-Op row (index 3) still opens the lobby, the stock rows go to the stock code */
+            {
+                unsigned st4 = 4, cur = 3;
+                memcpy(pe + 0x3FC, &st4, 4);
+                memcpy(pe + 0x408, &cur, 4);
+                CHECK(menu_test_act(pe, 0, 0, fake_act_orig) == 1 && g_act_orig_calls == ao);
+                status(st, sizeof st);
+                CHECK(strstr(st, "lobby OPEN"));
+                menu_cmd("ev back", st, sizeof st);
+                frames(60);
+                cur = 0;
+                memcpy(pe + 0x408, &cur, 4);
+                CHECK(menu_test_act(pe, 0, 0, fake_act_orig) == 7 && g_act_orig_calls == ao + 1);
+            }
+            /* cancel on the new row is the stock cancel */
+            {
+                unsigned cur = 4;
+                memcpy(pe + 0x408, &cur, 4);
+                CHECK(menu_test_act(pe, 1, 0, fake_act_orig) == 7 && g_act_orig_calls == ao + 2);
+            }
+            /* the decide opens the screen; Co-Op Play is off: Start stays shut, nothing is armed */
+            CHECK(menu_test_act(pe, 0, 0, fake_act_orig) == 1 && g_act_orig_calls == ao + 2);
+            frames(3);
+            menu_cmd("eps", es, sizeof es);
+            CHECK(strstr(es, "screen OPEN") && strstr(es, "block 1") && strstr(es, "opens 1"));
+            menu_present(NULL);
+            CHECK(g_drawn.kind == OV_LOBBY && !strcmp(g_drawn.v.title, l1_text(L1T_EPS_ROW_LABEL, l1_lang_from_code("eng"))) && g_drawn.v.nrows == 3);
+            press(VK_RIGHT, 3);                                             /* episode 1 */
+            press(VK_DOWN, 3), press(VK_DOWN, 3);                           /* the Start row */
+            menu_cmd("eps", es, sizeof es);
+            CHECK(strstr(es, "ep 1") && strstr(es, "sel 2"));
+            press(VK_RETURN, 3);
+            menu_cmd("eps", es, sizeof es);
+            CHECK(strstr(es, "screen OPEN") && g_w_arms == 0 && g_w_id == 0);   /* shut */
+            press(VK_ESCAPE, 3);                                            /* back: closed, nothing armed, the choice is not kept */
+            frames(60);
+            menu_cmd("eps", es, sizeof es);
+            CHECK(strstr(es, "screen closed") && g_w_arms == 0 && strstr(es, "starts 0"));
+            /* co-op on: Start arms the section and presses the stock row */
+            menu_cmd("set armed=1", st, sizeof st);
+            frames(40);
+            {
+                unsigned st4 = 4, cur = 4;
+                memcpy(pe + 0x3FC, &st4, 4);
+                memcpy(pe + 0x408, &cur, 4);
+                g_keys[VK_RETURN] = 0;
+                CHECK(menu_test_act(pe, 0, 0, fake_act_orig) == 1);
+                frames(3);
+                menu_cmd("eps", es, sizeof es);
+                CHECK(strstr(es, "screen OPEN") && strstr(es, "block 0"));
+                press(VK_RIGHT, 3), press(VK_RIGHT, 3), press(VK_RIGHT, 3);   /* episode 3 */
+                press(VK_DOWN, 3);                                            /* equipment */
+                press(VK_RIGHT, 3);                                           /* Continue (the page has the row) */
+                menu_cmd("eps", es, sizeof es);
+                CHECK(strstr(es, "ep 3 eq 1"));
+                press(VK_DOWN, 3);
+                unsigned ao2 = g_act_orig_calls;
+                cur = 1;
+                memcpy(pe + 0x408, &cur, 4);
+                press(VK_RETURN, 3);
+                frames(40);
+                menu_cmd("eps", es, sizeof es);
+                CHECK(g_w_arms == 1 && g_w_id == 0x91030100u);
+                CHECK(strstr(es, "screen closed") && strstr(es, "starts 1") && strstr(es, "armed episode 3 equipment 1") && strstr(es, "presses 1"));
+                CHECK(g_inj_n == 1 && g_inj_dik == 0x1C && g_padhold_n == 0 && g_act_orig_calls == ao2);   /* the game gets a confirm key (Enter): its own update runs the decide, the glue does not call the handler itself */
+                CHECK(menu_test_act(pe, 0, 0, fake_act_orig) == 7 && g_act_orig_calls == ao2 + 1);   /* (that decide, as the game would run it: a stock row) */
+                {
+                    unsigned cc;
+                    memcpy(&cc, pe + 0x408, 4);
+                    CHECK(cc == 0);                                           /* the cursor went to the Continue row (index 0, label 18) */
+                }
+                /* the strip names the armed episode while the Campaign page waits */
+                frames(4);
+                menu_present(NULL);
+                CHECK(g_drawn.kind == OV_STRIP);
+            }
+            /* co-op off: the armed section is dropped */
+            menu_cmd("set armed=0", st, sizeof st);
+            frames(40);
+            menu_cmd("eps", es, sizeof es);
+            CHECK(g_w_id == 0 && g_w_offs >= 1 && strstr(es, "armed episode 0"));
+            /* the lab console's `warp <section>` (armed without the player's Episode Select) is not dropped by the watch: the lab runners need it to stay until `warp off` */
+            {
+                unsigned offs0 = g_w_offs;
+                menu_cmd("set armed=1", st, sizeof st);
+                frames(10);
+                g_w_id = 0x91090200u;
+                frames(200);
+                CHECK(g_w_id == 0x91090200u && g_w_offs == offs0);
+                g_w_id = 0;
+            }
+            /* the same with a gamepad: the screen is confirmed with the pad's A, so the route presses A on the game's first pad (no keyboard key) */
+            menu_cmd("set armed=1", st, sizeof st);
+            frames(40);
+            {
+                unsigned st4 = 4, cur = 4, n0 = g_inj_n;
+                memcpy(pe + 0x3FC, &st4, 4);
+                memcpy(pe + 0x408, &cur, 4);
+                g_keys[VK_RETURN] = 0;
+                CHECK(menu_test_act(pe, 0, 0, fake_act_orig) == 1);
+                frames(3);
+                press(VK_RIGHT, 3);                                           /* episode 1 */
+                press(VK_DOWN, 3), press(VK_DOWN, 3);                         /* the Start row */
+                g_pad[0] = XINPUT_GAMEPAD_A;
+                frames(3);
+                g_pad[0] = 0;
+                frames(40);
+                menu_cmd("eps", es, sizeof es);
+                CHECK(strstr(es, "screen closed") && strstr(es, "presses 2"));
+                CHECK(g_padhold_n == 1 && g_padhold_slot == 0 && g_padhold_btn == XINPUT_GAMEPAD_A && g_inj_n == n0);
+            }
+            menu_cmd("set armed=0", st, sizeof st);
+            frames(40);
+            menu_test_set_row2(0);
+            g_obj = keep;
+            {   /* the stock page object gets its single row again (the page is rebuilt: three rows) */
+                unsigned three = 3;
+                memcpy(main_page + 0x410, &three, 4);
+            }
+            frames(2);
+            menu_cmd("eps", es, sizeof es);
+            CHECK(strstr(es, "row OFF"));
+        }
 
         /* ---- ready1 (2026-11-09): the ready gate. While a network link runs and the session has not started, the main page's Campaign row (the story start:
          * Continue / New Game / Load Game) is held on both PCs and the strip says what is missing; the other rows and Back stay stock; un-ready and a partner who

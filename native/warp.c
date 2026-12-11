@@ -75,14 +75,33 @@ typedef void *(__attribute__((fastcall)) * lookup_t)(void *table, void *edx, uns
 static lookup_t g_lookup_tramp;
 static unsigned g_lookup_calls, g_lookup_swaps, g_lookup_last_from;
 
+/* rel034 (Episode Select): who calls the lookup, and which callers were swapped (each caller is logged the first time it is seen, `warp status` prints the list) */
+#define CALLER_MAX 24
+static struct { unsigned ra, seen, swapped; } g_callers[CALLER_MAX];
+static int g_callers_n;
+static unsigned g_gate_lo, g_gate_hi;   /* both 0 = every caller is swapped (the lab `warp`); else only callers inside [lo, hi] (the start code: the product's Episode Select) */
+
 static void *__attribute__((fastcall)) hook_lookup(void *table, void *edx, unsigned id)
 {
+    unsigned ra = (unsigned)(uintptr_t)__builtin_return_address(0);
     g_lookup_calls++;
-    if (g_id && (g_id >> 24) == 0x91u && (id >> 24) == 0x91u && (id & 0x00FF0000u) != 0x00FF0000u && id != g_id) {
+    int want = g_id && (g_id >> 24) == 0x91u && (id >> 24) == 0x91u && (id & 0x00FF0000u) != 0x00FF0000u && id != g_id;
+    int swap = want && (!g_gate_hi || (ra >= g_gate_lo && ra <= g_gate_hi));
+    if (g_id && g_callers_n < CALLER_MAX) {
+        int i = 0;
+        while (i < g_callers_n && g_callers[i].ra != ra) i++;
+        if (i == g_callers_n) {
+            g_callers[i].ra = ra, g_callers[i].seen = 0, g_callers[i].swapped = 0, g_callers_n++;
+            r1_log("warp: lookup caller %08x first seen (id %08x, armed %08x): %s", ra, id, g_id, swap ? "swapped" : want ? "NOT swapped (outside the start code)" : "not a story id / same id");
+        }
+        g_callers[i].seen++;
+        if (swap) g_callers[i].swapped++;
+    }
+    if (swap) {
         g_lookup_swaps++;
         g_lookup_last_from = id;
         if (g_lookup_swaps <= 20)
-            r1_log("warp: episode record lookup %08x replaced by %08x", id, g_id);
+            r1_log("warp: episode record lookup %08x replaced by %08x (caller %08x)", id, g_id, ra);
         id = g_id;
     }
     return g_lookup_tramp(table, edx, id);
@@ -145,11 +164,26 @@ void warp_cmd(const char *arg, char *out, int size)
         snprintf(out, size, "warp: area wrapper %s, record lookup detour %s, id armed %08x; area changes seen %u, swaps %u (last %08x); lookups %u, swaps %u (last %08x)",
                  g_installed ? "in place" : "not installed", g_lookup_tramp ? "in place" : "not installed", g_id, g_calls, g_swaps, g_last_from,
                  g_lookup_calls, g_lookup_swaps, g_lookup_last_from);
+        for (int i = 0, o = (int)strlen(out); i < g_callers_n && o < size - 60; i++)
+            o += snprintf(out + o, (size_t)(size - o), "\n  caller %08x: seen %u, swapped %u", g_callers[i].ra, g_callers[i].seen, g_callers[i].swapped);
         return;
     }
     if (!strcmp(arg, "off")) {
         g_id = 0;
+        g_gate_lo = g_gate_hi = 0;
         snprintf(out, size, "warp: off");
+        return;
+    }
+    if (!strncmp(arg, "episode ", 8)) {   /* lab: the product's Episode Select arm (record layer only, gated callers) */
+        unsigned id = (unsigned)strtoul(arg + 8, NULL, 16);
+        snprintf(out, size, warp_episode_arm(id) ? "warp: Episode Select armed for %08x" : "warp: refused %08x (see the log)", id);
+        return;
+    }
+    if (!strncmp(arg, "gate ", 5)) {   /* lab: warp gate <lo> <hi> (hex), 0 0 = every caller */
+        unsigned lo = 0, hi = 0;
+        sscanf(arg + 5, "%x %x", &lo, &hi);
+        warp_gate(lo, hi);
+        snprintf(out, size, "warp: gate %08x .. %08x", g_gate_lo, g_gate_hi);
         return;
     }
     unsigned id = (unsigned)strtoul(arg, NULL, 16);
@@ -169,4 +203,32 @@ void warp_cmd(const char *arg, char *out, int size)
     }
     g_id = id;
     snprintf(out, size, "warp: the next story section request loads section %08x", id);
+}
+
+/* ---- rel034: Episode Select (the product's use of the record layer). Only the record layer: the lookup of the episode record by scene id (0x726B70) is asked for the wanted
+ * section while the title's stock start runs (New Game / New Game+ / Continue / Load Game, picked by the player as always); the area layer (sGameArea) is not touched. The swap is
+ * limited to the callers inside the start code (warp_gate, set by the glue); every other caller, the save panel's texts included, sees the real ids.
+ * warp_episode_off() when the section has loaded or the player left the Campaign page. */
+unsigned warp_episode_id(void) { return g_id; }
+unsigned warp_episode_swaps(void) { return g_lookup_swaps; }
+void warp_gate(unsigned lo, unsigned hi) { g_gate_lo = lo, g_gate_hi = hi; }
+int warp_episode_arm(unsigned id)
+{
+    if ((id >> 24) != 0x91u || (id & 0x00FF0000u) == 0x00FF0000u || !dti_by_hash(id)) {
+        r1_log("warp: episode %08x refused (no such area class)", id);
+        return 0;
+    }
+    if (!g_lookup_tramp && !install_lookup_detour()) {
+        r1_log("warp: the episode record lookup could not be detoured: Episode Select stays off");
+        return 0;
+    }
+    g_lookup_swaps = 0;
+    g_id = id;
+    r1_log("warp: Episode Select armed: the next story start loads section %08x (%s)", id, g_gate_hi ? "start code only" : "every caller");
+    return 1;
+}
+void warp_episode_off(const char *why)
+{
+    if (g_id) r1_log("warp: Episode Select off (%s): %u lookup(s) swapped", why ? why : "?", g_lookup_swaps);
+    g_id = 0;
 }

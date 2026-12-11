@@ -76,6 +76,27 @@ enum l1_text {
     L1T_NP_PADS_NORMAL,     /* two gamepads */
     L1T_NP_PADS_SWAPPED,    /* the two gamepads exchanged */
     L1T_NP_PADS_KB,         /* keyboard + mouse for player 1, one gamepad for player 2 */
+    /* rel034 (issue #3, the tester's Episode Select idea; our wording, not read by native speakers): the second native row of the Campaign page and its screen (episel1.h) */
+    L1T_EPS_ROW_LABEL,      /* the row of the Campaign page and the screen's title: "Episode Select" */
+    L1T_EPS_ROW_HELP,       /* the row's one-line help */
+    L1T_EPS_SUBTITLE,       /* the screen's first line */
+    L1T_EPS_EPISODE,        /* row "Episode" */
+    L1T_EPS_OFF,            /* its value "Off: the save decides" */
+    L1T_EPS_EQUIP,          /* row "Equipment" */
+    L1T_EPS_EQ_NEW,         /* value: the default equipment, $3 = the game's New Game */
+    L1T_EPS_EQ_CONT,        /* value: the equipment of the co-op save's autosave, $1 = Continue */
+    L1T_EPS_EQ_LOAD,        /* value: the equipment of a save slot chosen in the game's list, $2 = Load Game */
+    L1T_EPS_EQ_PLUS,        /* value: the equipment of a cleared save, %s = the game's New Game+ */
+    L1T_EPS_START,          /* row "Start" */
+    L1T_EPS_ST_OFF,         /* status: Off */
+    L1T_EPS_ST_NEW,         /* status: what happens after Start with New Game (the difficulty is asked by the game) */
+    L1T_EPS_ST_CONT,        /* ... with Continue */
+    L1T_EPS_ST_LOAD,        /* ... with Load Game */
+    L1T_EPS_ST_PLUS,        /* ... with New Game+ */
+    L1T_EPS_NEED_COOP,      /* blocked: Co-Op Play is off */
+    L1T_EPS_GUEST,          /* blocked: a network guest, the host chooses */
+    L1T_EPS_HINT,           /* the hint line: left / right changes a value, the solo save is not written */
+    L1T_EPS_ARMED,          /* the strip while an episode is armed: %s = "Episode 5 - Secrets Uncovered" */
     L1T_COUNT
 };
 /* the game's own strings (Coop_<lang>.gmd, the Raid mode's online texts, in all 13 languages) that the network lobby quotes: menu.c loads them for the running language
@@ -99,6 +120,10 @@ enum l1_stock {
     /* pausenative: the stock pause menu's own words (cockpit_<lang>.gmd): the restart row of the page */
     L1K_RESTART,       /* restart "Restart" */
     L1K_RESTART_TXT,   /* restart_txt "Restart game from last checkpoint." */
+    /* rel034 Episode Select: the game's own words (13 languages): New Game+, the 12 episodes and their titles (campaign_<lang>.gmd) */
+    L1K_NEWPLUS,       /* Title_<lang>.gmd menu_newgame_plus "New Game+" */
+    L1K_EP01, L1K_EP02, L1K_EP03, L1K_EP04, L1K_EP05, L1K_EP06, L1K_EP07, L1K_EP08, L1K_EP09, L1K_EP10, L1K_EP11, L1K_EP12,   /* episode_01 .. episode_12 */
+    L1K_EPT01, L1K_EPT02, L1K_EPT03, L1K_EPT04, L1K_EPT05, L1K_EPT06, L1K_EPT07, L1K_EPT08, L1K_EPT09, L1K_EPT10, L1K_EPT11, L1K_EPT12,   /* episode_title_01 .. 12 */
     L1K_COUNT
 };
 extern const char *const l1_stock_labels[L1K_COUNT];    /* the GMD labels */
@@ -267,10 +292,11 @@ enum {
     L1G_DOWN_PARTNER,                /* fix026d: the partner is down (seconds as above) */
     L1G_LEASH_FAR,                   /* fix026g: the partner gate: the two humans are far apart (no name) */
     L1G_LEASH_GATE,                  /* fix026g: the second human was put next to the first one before a scene (no name) */
+    L1G_EPS_ARMED,                   /* rel034: Episode Select is armed on the Campaign page: name = "Episode 5 - Secrets Uncovered" (shown while it waits for the story start) */
     L1G_COUNT
 };
 enum { L1GF_CONNECTED = 1, L1GF_READY = 2, L1GF_PEER_READY = 4, L1GF_HOST = 8 };   /* l1_strip_in.flags of L1G_READY_GATE */
-typedef struct { int kind; char name[40]; int seconds; int flags; } l1_strip_in;
+typedef struct { int kind; char name[96]; int seconds; int flags; } l1_strip_in;   /* (rel034: 96 bytes: "Episode 10 - ..." of the game's own text in any language) */
 void l1_strip_text(const l1_strip_in *in, int lang, char *out, size_t size, int *status_kind);
 
 /* ---- raw input -> events (lobby1_input.c): keyboard keys and two gamepads, with auto repeat; the key / button that opened the screen must be released first ---- */

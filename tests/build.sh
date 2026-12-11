@@ -6,6 +6,9 @@ ZIG="${ZIG:-../../../../tools/zig/zig-x86_64-windows-0.16.0/zig.exe}"
 mkdir -p build
 "$ZIG" cc -target x86_64-windows-gnu -O1 -g -Wall -Wno-unused-function -o build/test_lobby1.exe test_lobby1.c ../native/lobby1.c ../native/lobby1_text.c ../native/lobby1_input.c ../native/gmdtext.c
 ./build/test_lobby1.exe
+# rel034 Episode Select: the screen model (episel1.h), the texts of the 13 languages, the strip
+"$ZIG" cc -target x86_64-windows-gnu -O1 -g -Wall -Wno-unused-function -o build/test_episel1.exe test_episel1.c ../native/lobby1.c ../native/lobby1_text.c ../native/lobby1_input.c ../native/gmdtext.c
+./build/test_episel1.exe
 "$ZIG" cc -target x86_64-windows-gnu -O1 -g -Wall -o build/test_downed.exe test_downed.c
 ./build/test_downed.exe
 "$ZIG" cc -target x86_64-windows-gnu -O1 -g -Wall -o build/test_downed_pair.exe test_downed_pair.c

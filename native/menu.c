@@ -28,6 +28,7 @@
 #include "rolebarrier1.h"
 #include "split.h"
 #include "downed1.h"
+#include "episel1.h"      /* rel034: Episode Select */
 #include "world1_game.h"   /* ep1-solo: solo1_watch_now */
 #include "coop_steam.h"   /* rel010: the friend row */
 
@@ -143,6 +144,8 @@ unsigned menu_title_mgr(void) { return g_mgr_this && GetTickCount() - g_mgr_tick
 #define TITLE_BANK 6
 #define MSG_LABEL 11                /* Title message "menu_gamestart" */
 #define MSG_HELP 15                 /* Title message "memo_gamestart" */
+#define MSG_LABEL2 40               /* rel034: Title message "menu_achievement" ("HARDUMMY" in every language, used nowhere): the label of the Episode Select row */
+#define MSG_HELP2 41                /* rel034: Title message "memo_achievement" ("HARDUMMY"): its help */
 #define ADDITEM_MAIN_VA 0x82A590u   /* AddItem variant of the main page (record set 2 at +0xA64) */
 #define ACT_VA 0x82BE80u            /* the page's decide handler: thiscall(page, cancel, mouse), ret 8, returns 1 when handled */
 #define ACT_STEAL 6                 /* 53 56 8B F1 33 DB = push ebx; push esi; mov esi,ecx; xor ebx,ebx */
@@ -156,8 +159,12 @@ static volatile unsigned g_row_page;   /* the page object that got the row */
 static int g_row_index = -1;           /* its index (3) */
 static unsigned g_row_adds, g_row_acts;
 static char g_row_label[128], g_row_help[192];
+static int g_row2_enabled = 1;         /* rel034: the Episode Select row (REV1_EPSELECT=0 switches it off) */
+static int g_row2_index = -1;          /* its index on the page that got it (the Co-Op row + 1), -1 = none */
+static char g_row2_label[128], g_row2_help[192];
 
-void menu_test_set_native(unsigned sgui_ptr_va, void *additem) { g_sgui_ptr_va = sgui_ptr_va, g_additem = (additem_t)additem, g_row_enabled = 1, g_row_page = 0; }
+void menu_test_set_native(unsigned sgui_ptr_va, void *additem) { g_sgui_ptr_va = sgui_ptr_va, g_additem = (additem_t)additem, g_row_enabled = 1, g_row_page = 0, g_row2_enabled = 0; }
+void menu_test_set_row2(int on) { g_row2_enabled = on; }
 
 static void open_lobby(void);
 static void close_lobby(const char *why);
@@ -254,6 +261,20 @@ static void native_row_try(unsigned s)
     g_row_page = s;
     g_row_adds++;
     r1_log("menu: native row added to the Campaign page %08x (state %d, items now %d): label \"%s\", help \"%s\"", s, state, (int)rd32(s + GM_COUNT), g_row_label, g_row_help);
+    /* rel034: the second row, Episode Select, straight after it (the Title messages 40 / 41, written the same way) */
+    g_row2_index = -1;
+    if (g_row2_enabled && n > MSG_HELP2) {
+        snprintf(g_row2_label, sizeof g_row2_label, "%s", l1_text(L1T_EPS_ROW_LABEL, lang));
+        snprintf(g_row2_help, sizeof g_row2_help, "%s", l1_text(L1T_EPS_ROW_HELP, lang));
+        if (wr32m(tab + 4 * MSG_LABEL2, (unsigned)(size_t)g_row2_label) && wr32m(tab + 4 * MSG_HELP2, (unsigned)(size_t)g_row2_help)) {
+            int idx2 = (int)rd32(s + GM_COUNT);
+            g_additem((void *)s, MSG_LABEL2, TITLE_BANK, MSG_HELP2, TITLE_BANK, 0, 1, 0, 0);
+            native_row_place(s, idx2);
+            g_row2_index = idx2;
+            r1_log("menu: Episode Select row added to the Campaign page %08x (items now %d): label \"%s\", help \"%s\"", s, (int)rd32(s + GM_COUNT), g_row2_label, g_row2_help);
+        } else
+            r1_log("menu: Episode Select row: the message table is not writable: no row");
+    }
 }
 
 static void strip_show(int kind, const char *name, unsigned ms);
@@ -285,8 +306,11 @@ static int camp_story_row(unsigned id) { return id == CAMP_LABEL_CONTINUE || id 
  * for another page (or a rebuild that has not re-added the row yet) never opens the lobby by mistake. */
 static int row_here(unsigned s)
 {
-    return g_row_enabled && s == g_row_page && g_row_index >= 1 && g_row_index <= 7 && (int)rd32(s + GM_COUNT) == g_row_index + 1 && rd32(s + 0x41C + 4 * (unsigned)g_row_index) == MSG_LABEL;
+    int rows = 1 + (g_row2_index >= 0 ? 1 : 0);
+    return g_row_enabled && s == g_row_page && g_row_index >= 1 && g_row_index <= 6 && (int)rd32(s + GM_COUNT) == g_row_index + rows && rd32(s + 0x41C + 4 * (unsigned)g_row_index) == MSG_LABEL &&
+           (g_row2_index < 0 || (g_row2_index == g_row_index + 1 && rd32(s + 0x41C + 4 * (unsigned)g_row2_index) == MSG_LABEL2));
 }
+static int row2_here(unsigned s) { return g_row2_index >= 0 && row_here(s); }
 
 /* 0.2.9 (found live: the gate in the decide handler does not see every story start): New Game with an autosave opens the game's "the autosave will be lost" question and then the
  * difficulty page WITHOUT the decide handler (no hook_act call), so the host could start the story alone while the partner is in the room and not ready. While the Ready gate
@@ -320,6 +344,177 @@ static int gate_blocks_confirm(unsigned s)
     return 1;
 }
 
+/* ---------------------------------------------------------------- rel034: Episode Select (episel1.h; the tester's idea in issue #3, the owner's go of 2026-12-10)
+ * The second native row of the Campaign page opens a small screen (the lobby's drawing, the model of episel1.h): Episode < Off | 1..12 >, Equipment < the stock rows of the page >, Start.
+ * Start arms the section id for the START CODE of the game (warp.c warp_episode_arm: the record layer, the lookup of the episode record by scene id) and presses the STOCK row of the
+ * equipment value (the cursor is put on it and the page's own decide runs, through hook_act so that the ready gate still holds): the game itself then asks the save slot, the
+ * equipment carry-over question and the difficulty. The id stays armed until the section has loaded (a player unit exists), the player leaves the Campaign menu for the main page, or
+ * co-op is turned off. Co-op only: the co-op save is on then (coopsave1.h), so the solo save is never written. A network guest only sees the screen: the host's story start loads him. */
+static int level_present(void);
+static void load_stock(int lang);
+static void read_raw(l1_raw *raw, int *pads, int want_pads);
+static void publish(const ov_scene *sc);
+static int coop_is_on(void);
+static eps_t g_eps;
+static volatile int g_eps_open;      /* the screen is open (g_open is set too: the stock menu is frozen under it, like under the lobby) */
+static int g_eps_ep, g_eps_eq;       /* the armed choice (0 = none) */
+static int g_eps_pad;                /* the screen was confirmed with a gamepad: the route presses the pad A, else the keyboard Enter (the game switches its button glyphs to the device it last saw) */
+static unsigned g_eps_page;          /* the Campaign page object the screen was opened from */
+static int g_eps_route;              /* the label id of the stock row to press once the screen is closed (0 = none) */
+static unsigned g_eps_route_until;
+static unsigned g_eps_main_since;    /* the main page has been seen idle since (while armed) */
+static unsigned g_eps_opens, g_eps_starts, g_eps_routes, g_eps_disarms;
+
+static unsigned eps_page_avail(unsigned s)
+{
+    unsigned m = 1u << EPS_EQ_NEW;
+    int n = (int)rd32(s + GM_COUNT);
+    for (int i = 0; i < n && i < 8; i++) {
+        unsigned id = rd32(s + 0x41C + 4 * (unsigned)i);
+        for (int q = 0; q < EPS_EQ_N; q++)
+            if ((int)id == eps_row_label(q)) m |= 1u << q;
+    }
+    return m;
+}
+static int main_page(unsigned s)   /* the title's main page: Campaign / Raid Mode / Options (label ids 8 / 9 / 10) */
+{
+    return s && (int)rd32(s + GM_COUNT) == 3 && rd32(s + 0x41C) == 8 && rd32(s + 0x420) == 9 && rd32(s + 0x424) == 10;
+}
+static int net_guest(void)
+{
+    lk_t *k = net1_link_peek();
+    return k && lk_mode(k) == L1N_JOIN && lk_active(k);
+}
+static int coop_is_on(void)
+{
+    lk_t *k = net1_link_peek();
+    return g_set.armed || (k && lk_mode(k) != L1N_OFF && lk_active(k));
+}
+static void eps_disarm(const char *why)
+{
+    if (g_eps_ep || warp_episode_id()) {
+        r1_log("menu: Episode Select off (%s): episode %d, equipment %d, %u lookup(s) swapped", why, g_eps_ep, g_eps_eq, warp_episode_swaps());
+        g_eps_disarms++;
+    }
+    warp_episode_off(why);
+    g_eps_ep = g_eps_eq = 0;
+    g_eps_route = 0;
+    g_eps_main_since = 0;
+}
+static void open_eps(unsigned page)
+{
+    if (g_open) return;
+    l1_raw raw;
+    int pads;
+    read_raw(&raw, &pads, 1);
+    int lang = detect_lang();
+    load_stock(lang);
+    eps_open(&g_eps, lang, eps_page_avail(page), net_guest() ? EPS_BLOCK_GUEST : coop_is_on() ? EPS_BLOCK_NONE : EPS_BLOCK_COOP, g_eps_ep, g_eps_eq, pads);
+    l1_input_reset(&g_in);
+    g_eps_page = page;
+    g_opened_ms = GetTickCount();
+    g_eps_open = 1;
+    g_open = 1;
+    g_eps_opens++;
+    r1_log("menu: Episode Select opened (page %08x, rows available %x, block %d, armed episode %d, menu state %d cursor %d count %d)", page, g_eps.avail, g_eps.block, g_eps_ep, g_gm_state, g_gm_cursor, g_gm_count);
+}
+static void close_eps(const char *why)
+{
+    if (!g_eps_open) return;
+    g_closing = 1;
+    g_close_ms = GetTickCount();
+    g_quiet = 0;
+    g_eps_open = 0;
+    g_open = 0;
+    publish(NULL);
+    r1_log("menu: Episode Select closed (%s)", why);
+}
+static void eps_start(void)
+{
+    int ep = g_eps.ep, eq = g_eps.eq;
+    {
+        l1_raw raw;
+        int pads;
+        read_raw(&raw, &pads, 1);
+        g_eps_pad = ((raw.pad_buttons[0] | raw.pad_buttons[1]) & XINPUT_GAMEPAD_A) != 0;
+    }
+    if (ep == 0) {   /* Done: nothing armed any more */
+        eps_disarm("switched off in the screen");
+        close_eps("done");
+        return;
+    }
+    unsigned id = eps_section(ep);
+    if (!warp_episode_arm(id)) {
+        r1_log("menu: Episode Select: the section %08x could not be armed: nothing changes", id);
+        eps_disarm("arm failed");
+        close_eps("arm failed");
+        return;
+    }
+    g_eps_ep = ep, g_eps_eq = eq;
+    g_eps_route = eps_row_label(eq);
+    g_eps_route_until = (GetTickCount() + 6000u) | 1u;
+    g_eps_main_since = 0;
+    g_eps_starts++;
+    r1_log("menu: Episode Select: episode %d (section %08x), equipment %d: the stock row (label %02x) is pressed next", ep, id, eq, g_eps_route);
+    close_eps("start");
+}
+static unsigned __attribute__((fastcall)) hook_act(void *page, void *edx, unsigned cancel, unsigned mouse);
+/* the pending press of the stock row: only on the Campaign page that waits for input, after the screen is closed and every key is up */
+static int g_route_mode;   /* lab only (menu eps direct): 1 = call the page's decide handler directly instead of the confirm key (it wedges the pages that open a sub page: Load Game, New Game+) */
+static void eps_route_try(unsigned s)
+{
+    if (!g_eps_route || g_open || g_closing) return;
+    unsigned now = GetTickCount();
+    if ((int)(now - g_eps_route_until) >= 0) {
+        r1_log("menu: Episode Select: the stock row (label %02x) was not found in time: the strip says what to press", g_eps_route);
+        g_eps_route = 0;
+        return;
+    }
+    if ((int)rd32(s + GM_STATE) != g_idle_state || (!row_here(s) && !camp_page(s))) return;
+    int n = (int)rd32(s + GM_COUNT), idx = -1;
+    for (int i = 0; i < n && i < 8; i++)
+        if ((int)rd32(s + 0x41C + 4 * (unsigned)i) == g_eps_route) idx = i;
+    if (idx < 0) {
+        r1_log("menu: Episode Select: this page has no row with label %02x: the strip says what to press", g_eps_route);
+        g_eps_route = 0;
+        return;
+    }
+    r1_log("menu: Episode Select: the cursor goes to row %d (label %02x) and the game gets a confirm key (the page's own update takes the decide: a sub page such as Load Game or New Game+ is only opened by the game's own input path)", idx, g_eps_route);
+    g_eps_route = 0;
+    g_eps_routes++;
+    wr32m(s + GM_CURSOR, (unsigned)idx);
+    if (g_route_mode) hook_act((void *)(size_t)s, NULL, 0, 0);
+    else if (g_eps_pad) {   /* the confirm press on the device the player used: a gamepad A on the game's first pad ... */
+        XINPUT_GAMEPAD a;
+        memset(&a, 0, sizeof a);
+        a.wButtons = XINPUT_GAMEPAD_A;
+        testmode_pad_hold(0, &a, 110);
+    } else inject_key(0x1C, 110);   /* ... or the keyboard's Enter (DIK_RETURN) */
+}
+/* once per frame: when the armed section is not wanted any more */
+static void eps_watch(unsigned now, int idle)
+{
+    if (!g_eps_ep && !warp_episode_id()) return;
+    if (!warp_episode_id()) {   /* switched off elsewhere (the lab console) */
+        g_eps_ep = g_eps_eq = 0, g_eps_route = 0;
+        return;
+    }
+    if (!g_eps_ep) return;   /* armed by the lab console (`warp <section>`), not by the player's Episode Select: it stays until `warp off` (the lab runners' sections) */
+    if (level_present()) {
+        eps_disarm("the section has loaded");
+        return;
+    }
+    if (!coop_is_on()) {
+        eps_disarm("co-op is off");
+        return;
+    }
+    if (idle && !g_eps_open && main_page(g_gm_this)) {
+        if (!g_eps_main_since) g_eps_main_since = now | 1;
+        else if ((int)(now - g_eps_main_since) > 1200) eps_disarm("left the Campaign menu");
+    } else
+        g_eps_main_since = 0;
+}
+
 static unsigned __attribute__((fastcall)) hook_act(void *page, void *edx, unsigned cancel, unsigned mouse)
 {
     unsigned s = (unsigned)(size_t)page;
@@ -337,6 +532,11 @@ static unsigned __attribute__((fastcall)) hook_act(void *page, void *edx, unsign
         r1_log("menu: native row decided (%s): lobby opens", (mouse & 0xFF) ? "mouse" : "key / pad");
         open_lobby();
         return 1;   /* handled: the page stays in its waiting state, the stock manager sees nothing */
+    }
+    if (row2_here(s) && (cancel & 0xFF) == 0 && (int)rd32(s + GM_STATE) == g_idle_state && (int)rd32(s + GM_CURSOR) == g_row2_index && !g_open && !g_closing) {
+        r1_log("menu: Episode Select row decided (%s): the screen opens", (mouse & 0xFF) ? "mouse" : "key / pad");
+        open_eps(s);
+        return 1;
     }
     /* ready1: the ready gate on the story rows of the Campaign page (0.2.9; before, the main page's Campaign row) */
     if (!g_hold && (cancel & 0xFF) == 0 && (int)rd32(s + GM_STATE) == g_idle_state && (row_here(s) || camp_page(s))) {
@@ -393,6 +593,7 @@ static int install_act_detour(void)
 static void __attribute__((fastcall)) hook_vf8(void *self)
 {
     native_row_try((unsigned)self);   /* before the stock update: the row must exist when the page lays its list out */
+    eps_route_try((unsigned)self);    /* rel034: Episode Select: the pending press of a stock row */
     if (!g_open && !g_closing && !(g_hold && !g_act_tramp) && !gate_blocks_confirm((unsigned)(size_t)self)) orig_vf8(self);   /* lobby open (or just closed, keys still down): frozen; the guest hold without the decide detour freezes too */
     unsigned s = (unsigned)self;
     g_gm_this = s;
@@ -902,6 +1103,10 @@ static void open_lobby(void)
 static void close_lobby(const char *why)
 {
     if (!g_open) return;
+    if (g_eps_open) {   /* rel034: the Episode Select screen is the one that is open */
+        close_eps(why);
+        return;
+    }
     l1_settings s;
     l1_settings_get(g_lobby, &s);
     int changed = memcmp(&s, &g_set, sizeof s) != 0;
@@ -1171,6 +1376,10 @@ static void session_watch(int idle, l1_strip_in *st)
         return;
     }
     g_strip_kind = 0;
+    if (g_eps_ep && warp_episode_id() && idle && !g_eps_open && !g_eps_route && !level) {   /* rel034: Episode Select waits for the Campaign start */
+        st->kind = L1G_EPS_ARMED;
+        return;
+    }
     if (!started) return;
     const char *peer = in.last_peer[0] ? in.last_peer : in.peer_name;
     if (in.silent_s > 0 && in.silent_age_ms < 15000) {
@@ -1229,7 +1438,19 @@ static void menu_frame(void)
         publish(NULL);
         return;
     }
-    if (g_open) {
+    if (g_open && g_eps_open) {   /* rel034: the Episode Select screen */
+        if (!seen && now - g_gm_tick > 1500 && now - g_opened_ms > 1500) {
+            if (g_gm_this) close_eps("title menu gone");
+        } else {
+            l1_event mev[4];
+            int mn = mouse_events(mev, 4, now);
+            for (int i = 0; i < n; i++) eps_event(&g_eps, &ev[i]);
+            for (int i = 0; i < mn; i++) eps_event(&g_eps, &mev[i]);
+            int rq = eps_take_request(&g_eps);
+            if (rq == EPS_REQ_CLOSE) close_eps("closed by the player");
+            else if (rq == EPS_REQ_START) eps_start();
+        }
+    } else if (g_open) {
         if (!g_pg && !seen && now - g_gm_tick > 1500 && now - g_opened_ms > 1500) {   /* the title menu is gone (a test opened the lobby elsewhere is left alone for a while) */
             if (g_gm_this) close_lobby("title menu gone");
         }
@@ -1256,7 +1477,7 @@ static void menu_frame(void)
      * row shows the host's choice */
     {
         l1_settings cur = g_set;
-        if (g_open && g_lobby) l1_settings_get(g_lobby, &cur);
+        if (g_open && g_lobby && !g_eps_open) l1_settings_get(g_lobby, &cur);
         net1_set_session_flags((int)l1_downed_flags(cur.downed));
         downed1_set_local(l1_downed_flags(cur.downed));   /* rel026: the split screen's own Downed / revive row (ON by default) */
         if (g_lobby) {
@@ -1274,6 +1495,7 @@ static void menu_frame(void)
     /* what to draw */
     l1_strip_in strip;
     session_watch(idle, &strip);
+    eps_watch(now, idle);   /* rel034: when the armed episode is not wanted any more */
     if (net1_session_active() && g_applied_armed == 1) {   /* a network game never runs the local split as well (an old armed=1, a console start) */
         r1_log("menu: a network session runs while the split screen was armed: the split is switched off");
         menu_apply("network session");
@@ -1285,7 +1507,8 @@ static void menu_frame(void)
         memset(&sc, 0, sizeof sc);
         sc.kind = OV_LOBBY;
         sc.lang = g_lang;
-        l1_view_get(g_lobby, &sc.v);
+        if (g_eps_open) eps_view(&g_eps, &sc.v);
+        else l1_view_get(g_lobby, &sc.v);
         sc.cursor_on = now - m_last_move < 3000 && in_foreground();
         sc.cursor_x = m_vx, sc.cursor_y = m_vy;
         publish(&sc);
@@ -1295,6 +1518,7 @@ static void menu_frame(void)
         sc.kind = OV_STRIP;
         sc.lang = detect_lang();
         load_stock(sc.lang);
+        if (strip.kind == L1G_EPS_ARMED) eps_name(strip.name, sizeof strip.name, g_eps_ep);   /* rel034: the game's own episode words of the running language */
         l1_strip_text(&strip, sc.lang, sc.hint, sizeof sc.hint, &sc.strip_kind);
         publish(&sc);
     } else if (idle) {
@@ -1607,6 +1831,10 @@ void menu_install(void)
     } else if (!install_act_detour()) {
         g_row_enabled = 0;   /* never add a row whose decide nobody catches */
     }
+    if (r1_env("REV1_EPSELECT", v, sizeof v) && v[0] == '0') {
+        g_row2_enabled = 0;
+        r1_log("menu: Episode Select row disabled by REV1_EPSELECT=0");
+    }
     if (r1_env("REV1_PAUSEROW", v, sizeof v) && v[0] == '0') r1_log("menu: pause row disabled by REV1_PAUSEROW=0");
     else if (install_pause()) np_install();
     lt_add_frame_cb(menu_frame);
@@ -1742,6 +1970,11 @@ void menu_cmd(const char *arg, char *out, int size)
                  an[0] ? an : "-", g_net_rows, g_hold, g_played, level_present(), menu_title_age_ms(), g_strip_kind, g_strip_name, g_strip_until ? (int)(g_strip_until - GetTickCount()) : 0,
                  g_quit_at ? (int)(g_quit_at - GetTickCount()) : 0, g_quit_auto, save_area(), in.started, in.host, in.reason, in.ended, in.ended_reason, in.peer_gone, in.peer_gone_kind, in.silent_s,
                  in.silent_age_ms, in.wait_s, g_stop_by_title);
+    } else if (!strcmp(sub, "eps")) {   /* rel034 (lab): the Episode Select state */
+        if (!strncmp(rest, "direct", 6)) g_route_mode = 1; else if (!strncmp(rest, "key", 3)) g_route_mode = 0;
+        snprintf(out, (size_t)size, "Episode Select: row %s (index %d), screen %s (sel %d ep %d eq %d block %d avail %x), armed episode %d equipment %d, warp id %08x (%u swaps), pending press %02x, opens %u starts %u presses %u disarms %u, coop %d guest %d",
+                 g_row2_enabled ? (g_row2_index >= 0 ? "added" : "not on this page") : "OFF", g_row2_index, g_eps_open ? "OPEN" : "closed", g_eps.sel, g_eps.ep, g_eps.eq, g_eps.block, g_eps.avail, g_eps_ep, g_eps_eq,
+                 warp_episode_id(), warp_episode_swaps(), g_eps_route, g_eps_opens, g_eps_starts, g_eps_routes, g_eps_disarms, coop_is_on(), net_guest());
     } else if (!strcmp(sub, "lang")) {
         int l = l1_lang_from_code(rest);
         if (l < 0) {
