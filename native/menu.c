@@ -355,6 +355,7 @@ static void load_stock(int lang);
 static void read_raw(l1_raw *raw, int *pads, int want_pads);
 static void publish(const ov_scene *sc);
 static int coop_is_on(void);
+static void menu_apply(const char *why);
 static eps_t g_eps;
 static volatile int g_eps_open;      /* the screen is open (g_open is set too: the stock menu is frozen under it, like under the lobby) */
 static int g_eps_ep, g_eps_eq;       /* the armed choice (0 = none) */
@@ -410,6 +411,7 @@ static void open_eps(unsigned page)
     int lang = detect_lang();
     load_stock(lang);
     eps_open(&g_eps, lang, eps_page_avail(page), net_guest() ? EPS_BLOCK_GUEST : coop_is_on() ? EPS_BLOCK_NONE : EPS_BLOCK_COOP, g_eps_ep, g_eps_eq, pads);
+    eps_set_role(&g_eps, g_set.role, net1_session_active() || net_guest());   /* rel035: Change Places: the lobby's role setting, final once a network session runs */
     l1_input_reset(&g_in);
     g_eps_page = page;
     g_opened_ms = GetTickCount();
@@ -418,9 +420,21 @@ static void open_eps(unsigned page)
     g_eps_opens++;
     r1_log("menu: Episode Select opened (page %08x, rows available %x, block %d, armed episode %d, menu state %d cursor %d count %d)", page, g_eps.avail, g_eps.block, g_eps_ep, g_gm_state, g_gm_cursor, g_gm_count);
 }
+/* rel035: Change Places: what the player chose on the screen is written into the settings (the lobby's own setting) and applied when the screen closes, whichever way it closes */
+static void eps_commit_role(void)
+{
+    if (!g_eps.role_changed || g_eps.role_lock || g_eps.block == EPS_BLOCK_GUEST) return;
+    g_eps.role_changed = 0;
+    if (g_set.role == g_eps.role) return;
+    g_set.role = g_eps.role;
+    l1_ini_save(g_ini_path, &g_set, g_lang_override);
+    menu_apply("Episode Select: change places");
+    r1_log("menu: Episode Select: change places: player 1 plays the %s now (%s)", g_set.role == L1_PARTNER ? "partner" : "lead character", g_last_apply);
+}
 static void close_eps(const char *why)
 {
     if (!g_eps_open) return;
+    eps_commit_role();
     g_closing = 1;
     g_close_ms = GetTickCount();
     g_quiet = 0;

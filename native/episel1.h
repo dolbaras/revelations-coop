@@ -5,6 +5,8 @@
  * What it is: a small settings screen opened by the second native row of the Campaign page. Three rows:
  *   Episode    < Off | Episode 1 - Into the Depths | ... | Episode 12 - The Queen Is Dead >   (the game's own names, 13 languages)
  *   Equipment  < default (New Game) | the co-op save (Continue) | a save slot (Load Game) | a cleared save (New Game+) >   (only the stock rows the Campaign page has now)
+ *   Player 1 plays  < Jill (lead character) | Parker (partner) >   (rel035, the Raid lobby's "Switch character": who is the main character; the episode's first part names the pair)
+ *   Player 2 plays  the other one (information)
  *   Start      (Done while the episode is Off)
  * Start does not start anything itself. The glue arms the section id (eps_section) for the start code of the game and presses the STOCK row that belongs to the equipment value; the
  * game's own pages then ask the rest (the save slot of Load Game / New Game+, the equipment carry-over question, the DIFFICULTY page of New Game / New Game+).
@@ -18,10 +20,11 @@
 #include <string.h>
 
 #include "lobby1.h"
+#include "secids1.h"
 
 #define EPS_EPISODES 12
 enum { EPS_EQ_NEW = 0, EPS_EQ_CONT, EPS_EQ_LOAD, EPS_EQ_PLUS, EPS_EQ_N };   /* the stock rows New Game, Continue, Load Game, New Game+ */
-enum { EPS_ROW_EPISODE = 0, EPS_ROW_EQUIP, EPS_ROW_START, EPS_ROWS };
+enum { EPS_ROW_EPISODE = 0, EPS_ROW_EQUIP, EPS_ROW_P1, EPS_ROW_P2, EPS_ROW_START, EPS_ROWS };   /* EPS_ROW_P2 is information: the cursor skips it */
 enum { EPS_REQ_NONE = 0, EPS_REQ_CLOSE, EPS_REQ_START };
 enum { EPS_BLOCK_NONE = 0, EPS_BLOCK_COOP, EPS_BLOCK_GUEST };   /* Co-Op Play is off / a network guest */
 
@@ -34,6 +37,9 @@ typedef struct {
     int request;     /* EPS_REQ_*, taken once */
     int pads;        /* gamepads connected (the legend shows A / B buttons) */
     unsigned avail;  /* bit mask of EPS_EQ_*: the stock rows of the Campaign page right now (New Game is always there) */
+    int role;        /* rel035: what player 1 plays, L1_LEAD / L1_PARTNER (the lobby's setting) */
+    int role_lock;   /* rel035: 1 = the roles are final (a network session is running: they were fixed at its start): shown, not changeable */
+    int role_changed;/* rel035: the player changed the role on this screen (the glue writes it into the settings when the screen closes) */
 } eps_t;
 
 /* the label id of the stock Campaign row of an equipment value (menu.c CAMP_LABEL_*: New Game 0x10, Continue 0x12, Load Game 0x13, New Game+ 0x11) */
@@ -78,6 +84,29 @@ static inline void eps_open(eps_t *e, int lang, unsigned avail, int block, int e
     e->pads = pads;
 }
 
+/* rel035: the role of player 1 now and whether it may be changed (call after eps_open) */
+static inline void eps_set_role(eps_t *e, int role, int lock)
+{
+    e->role = role == L1_PARTNER ? L1_PARTNER : L1_LEAD;
+    e->role_lock = lock != 0;
+    e->role_changed = 0;
+}
+
+/* rel035: the persons (lobby1.c: 0 Jill 1 Chris 2 Parker 3 Keith 4 Jessica 5 Quint) of the episode's first part, -1 / -1 for Off (the save decides) */
+static inline void eps_pair(int ep, int *lead, int *partner)
+{
+    *lead = *partner = -1;
+    if (ep >= 1 && ep <= EPS_EPISODES) sec_pair(eps_section(ep), lead, partner);
+}
+
+/* the next cursor row in a direction: the information row is skipped */
+static inline int eps_row_move(int sel, int dir)
+{
+    int r = (sel + (dir < 0 ? EPS_ROWS - 1 : 1)) % EPS_ROWS;
+    if (r == EPS_ROW_P2) r = (r + (dir < 0 ? EPS_ROWS - 1 : 1)) % EPS_ROWS;
+    return r;
+}
+
 /* the stock rows changed while the screen is open (a page rebuilt): keep the value when it still exists */
 static inline void eps_set_avail(eps_t *e, unsigned avail)
 {
@@ -88,7 +117,7 @@ static inline void eps_set_avail(eps_t *e, unsigned avail)
 static inline void eps_press_ok(eps_t *e)
 {
     if (e->sel != EPS_ROW_START) {
-        e->sel = e->sel + 1;   /* confirm and go on to the next row */
+        e->sel = eps_row_move(e->sel, 1);   /* confirm and go on to the next row */
         return;
     }
     if (e->ep == 0) e->request = EPS_REQ_START;   /* "Done": the glue switches an armed episode off and closes */
@@ -101,22 +130,26 @@ static inline void eps_step(eps_t *e, int dir)
     if (e->block == EPS_BLOCK_GUEST) return;   /* read-only for a guest */
     if (e->sel == EPS_ROW_EPISODE) e->ep = (e->ep + (dir < 0 ? EPS_EPISODES : 1)) % (EPS_EPISODES + 1);
     else if (e->sel == EPS_ROW_EQUIP && e->ep > 0) e->eq = eps_next_eq(e, dir);
+    else if (e->sel == EPS_ROW_P1 && !e->role_lock) {   /* rel035: change places (two values: either direction) */
+        e->role = e->role == L1_PARTNER ? L1_LEAD : L1_PARTNER;
+        e->role_changed = !e->role_changed;
+    }
 }
 
 static inline void eps_event(eps_t *e, const l1_event *ev)
 {
     switch (ev->kind) {
-    case L1E_UP: e->sel = (e->sel + EPS_ROWS - 1) % EPS_ROWS; break;
-    case L1E_DOWN: e->sel = (e->sel + 1) % EPS_ROWS; break;
+    case L1E_UP: e->sel = eps_row_move(e->sel, -1); break;
+    case L1E_DOWN: e->sel = eps_row_move(e->sel, 1); break;
     case L1E_LEFT: eps_step(e, -1); break;
     case L1E_RIGHT: eps_step(e, 1); break;
     case L1E_OK: eps_press_ok(e); break;
     case L1E_BACK: e->request = EPS_REQ_CLOSE; break;
     case L1E_HOVER:
-        if (ev->row >= 0 && ev->row < EPS_ROWS) e->sel = ev->row;
+        if (ev->row >= 0 && ev->row < EPS_ROWS && ev->row != EPS_ROW_P2) e->sel = ev->row;
         break;
     case L1E_CLICK:
-        if (ev->row >= 0 && ev->row < EPS_ROWS) {
+        if (ev->row >= 0 && ev->row < EPS_ROWS && ev->row != EPS_ROW_P2) {
             e->sel = ev->row;
             if (ev->row == EPS_ROW_START) eps_press_ok(e);
             else eps_step(e, 1);   /* a click on a value cycles it forward */
@@ -168,6 +201,30 @@ static inline void eps_view(const eps_t *e, l1_view *v)
         r[EPS_ROW_EQUIP].kind = e->block == EPS_BLOCK_GUEST ? L1V_INFO : L1V_NORMAL;
     }
     r[EPS_ROW_EQUIP].action = 2;
+    {   /* rel035: who plays whom (the Raid lobby's Player 1 (main character) / Player 2): the names are the game's own (the episode's first part), "lead character" / "partner" while the save decides */
+        int pl, pp;
+        char w1[120], w2[120], t1[140];
+        eps_pair(e->ep, &pl, &pp);
+        const char *ln = pl >= 0 ? l1_person_name(pl, lang) : NULL, *pn = pp >= 0 ? l1_person_name(pp, lang) : NULL;
+        int pr = e->role == L1_PARTNER;   /* player 1 plays the partner */
+        if (ln && pn) {
+            snprintf(w1, sizeof w1, "%s (%s)", pr ? pn : ln, l1_text(pr ? L1T_PARTNER : L1T_LEAD, lang));
+            snprintf(w2, sizeof w2, "%s (%s)", pr ? ln : pn, l1_text(pr ? L1T_LEAD : L1T_PARTNER, lang));
+        } else {
+            snprintf(w1, sizeof w1, "%s", l1_text(pr ? L1T_PARTNER : L1T_LEAD, lang));
+            snprintf(w2, sizeof w2, "%s", l1_text(pr ? L1T_LEAD : L1T_PARTNER, lang));
+        }
+        int ro = e->block == EPS_BLOCK_GUEST || e->role_lock;
+        snprintf(r[EPS_ROW_P1].label, sizeof r[0].label, "%s", l1_text(L1T_P1PLAYS, lang));
+        if (ro) snprintf(r[EPS_ROW_P1].value, sizeof r[0].value, "%s", w1);
+        else snprintf(t1, sizeof t1, "< %s >", w1), snprintf(r[EPS_ROW_P1].value, sizeof r[0].value, "%s", t1);
+        r[EPS_ROW_P1].kind = ro ? L1V_INFO : L1V_NORMAL;
+        r[EPS_ROW_P1].action = 4;
+        snprintf(r[EPS_ROW_P2].label, sizeof r[0].label, "%s", l1_text(L1T_P2PLAYS, lang));
+        snprintf(r[EPS_ROW_P2].value, sizeof r[0].value, "%s", w2);
+        r[EPS_ROW_P2].kind = L1V_INFO;
+        r[EPS_ROW_P2].action = 0;
+    }
     snprintf(r[EPS_ROW_START].label, sizeof r[0].label, "%s", l1_text(e->ep == 0 ? L1T_DONE : L1T_EPS_START, lang));
     r[EPS_ROW_START].kind = e->ep > 0 && e->block != EPS_BLOCK_NONE ? L1V_GREY : L1V_NORMAL;
     r[EPS_ROW_START].action = 3;

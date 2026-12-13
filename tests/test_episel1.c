@@ -52,11 +52,16 @@ int main(void)
     ev(&e, L1E_LEFT, 0);
     CHECK(e.eq == EPS_EQ_NEW);
     ev(&e, L1E_DOWN, 0);
-    CHECK(e.sel == EPS_ROW_START);
+    CHECK(e.sel == EPS_ROW_P1);
+    ev(&e, L1E_DOWN, 0);
+    CHECK(e.sel == EPS_ROW_START);   /* the information row (Player 2 plays) is skipped */
     ev(&e, L1E_DOWN, 0);
     CHECK(e.sel == EPS_ROW_EPISODE);   /* wraps */
     ev(&e, L1E_UP, 0);
     CHECK(e.sel == EPS_ROW_START);
+    ev(&e, L1E_UP, 0);
+    CHECK(e.sel == EPS_ROW_P1);   /* and upwards */
+    ev(&e, L1E_DOWN, 0);
     CHECK(eps_take_request(&e) == EPS_REQ_NONE);
     ev(&e, L1E_OK, 0);
     CHECK(eps_take_request(&e) == EPS_REQ_START && e.ep == 12);
@@ -88,6 +93,8 @@ int main(void)
     ev(&e, L1E_OK, 0);
     CHECK(e.sel == EPS_ROW_EQUIP && eps_take_request(&e) == EPS_REQ_NONE);
     ev(&e, L1E_OK, 0);
+    CHECK(e.sel == EPS_ROW_P1 && eps_take_request(&e) == EPS_REQ_NONE);
+    ev(&e, L1E_OK, 0);
     CHECK(e.sel == EPS_ROW_START && eps_take_request(&e) == EPS_REQ_NONE);
     /* the mouse: a click on a value cycles it, a click on Start starts, hover selects */
     ev(&e, L1E_HOVER, 0);
@@ -117,6 +124,62 @@ int main(void)
     CHECK(e.ep == 0);
     ev(&e, L1E_BACK, 0);
     CHECK(eps_take_request(&e) == EPS_REQ_CLOSE);
+
+    /* rel035: Change Places (the lobby's role setting) */
+    eps_open(&e, 0, 0, EPS_BLOCK_NONE, 10, 0, 0);
+    eps_set_role(&e, L1_LEAD, 0);
+    e.sel = EPS_ROW_P1;
+    ev(&e, L1E_RIGHT, 0);
+    CHECK(e.role == L1_PARTNER && e.role_changed == 1);
+    ev(&e, L1E_LEFT, 0);
+    CHECK(e.role == L1_LEAD && e.role_changed == 0);   /* back to the start value: nothing to write */
+    ev(&e, L1E_CLICK, EPS_ROW_P1);
+    CHECK(e.role == L1_PARTNER && e.role_changed == 1);
+    ev(&e, L1E_CLICK, EPS_ROW_P2);   /* the information row does not react */
+    CHECK(e.role == L1_PARTNER && e.sel == EPS_ROW_P1);
+    {
+        l1_view v;
+        eps_view(&e, &v);
+        /* Episode 10 starts with Parker (lead) and Jessica: player 1 plays the partner = Jessica */
+        CHECK(strstr(v.rows[EPS_ROW_P1].value, "Jessica") && strstr(v.rows[EPS_ROW_P1].value, "< ") && v.rows[EPS_ROW_P1].kind == L1V_NORMAL);
+        CHECK(strstr(v.rows[EPS_ROW_P2].value, "Parker") && v.rows[EPS_ROW_P2].kind == L1V_INFO);
+        e.ep = 0;
+        eps_view(&e, &v);
+        CHECK(!strstr(v.rows[EPS_ROW_P1].value, "Jessica") && v.rows[EPS_ROW_P1].value[0] && v.rows[EPS_ROW_P2].value[0]);   /* Off: the words lead / partner */
+    }
+    /* final roles (a network session runs): shown, not changed */
+    eps_open(&e, 0, 0, EPS_BLOCK_NONE, 4, 0, 0);
+    eps_set_role(&e, L1_PARTNER, 1);
+    e.sel = EPS_ROW_P1;
+    ev(&e, L1E_RIGHT, 0);
+    ev(&e, L1E_CLICK, EPS_ROW_P1);
+    CHECK(e.role == L1_PARTNER && e.role_changed == 0);
+    {
+        l1_view v;
+        eps_view(&e, &v);
+        CHECK(v.rows[EPS_ROW_P1].kind == L1V_INFO && !strstr(v.rows[EPS_ROW_P1].value, "<"));
+    }
+    /* a guest sees the role read-only too */
+    eps_open(&e, 0, 0, EPS_BLOCK_GUEST, 4, 0, 0);
+    e.sel = EPS_ROW_P1;
+    ev(&e, L1E_RIGHT, 0);
+    CHECK(e.role == L1_LEAD && e.role_changed == 0);
+    /* the pairs of the first parts */
+    {
+        int a, b;
+        eps_pair(0, &a, &b);
+        CHECK(a == -1 && b == -1);
+        eps_pair(1, &a, &b);
+        CHECK(a == 0 && b == 2);   /* Jill, Parker */
+        eps_pair(2, &a, &b);
+        CHECK(a == 1 && b == 4);   /* Chris, Jessica */
+        eps_pair(9, &a, &b);
+        CHECK(a == 3 && b == 5);   /* Keith, Quint */
+        eps_pair(10, &a, &b);
+        CHECK(a == 2 && b == 4);   /* Parker leads */
+        eps_pair(12, &a, &b);
+        CHECK(a == 0 && b == 1);
+    }
 
     /* the game's own names (the English built-ins here) */
     char nm[200];

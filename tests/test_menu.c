@@ -616,11 +616,11 @@ int main(void)
             menu_cmd("eps", es, sizeof es);
             CHECK(strstr(es, "screen OPEN") && strstr(es, "block 1") && strstr(es, "opens 1"));
             menu_present(NULL);
-            CHECK(g_drawn.kind == OV_LOBBY && !strcmp(g_drawn.v.title, l1_text(L1T_EPS_ROW_LABEL, l1_lang_from_code("eng"))) && g_drawn.v.nrows == 3);
+            CHECK(g_drawn.kind == OV_LOBBY && !strcmp(g_drawn.v.title, l1_text(L1T_EPS_ROW_LABEL, l1_lang_from_code("eng"))) && g_drawn.v.nrows == 5);
             press(VK_RIGHT, 3);                                             /* episode 1 */
-            press(VK_DOWN, 3), press(VK_DOWN, 3);                           /* the Start row */
+            press(VK_DOWN, 3), press(VK_DOWN, 3), press(VK_DOWN, 3);                         /* the Start row */
             menu_cmd("eps", es, sizeof es);
-            CHECK(strstr(es, "ep 1") && strstr(es, "sel 2"));
+            CHECK(strstr(es, "ep 1") && strstr(es, "sel 4"));
             press(VK_RETURN, 3);
             menu_cmd("eps", es, sizeof es);
             CHECK(strstr(es, "screen OPEN") && g_w_arms == 0 && g_w_id == 0);   /* shut */
@@ -645,7 +645,7 @@ int main(void)
                 press(VK_RIGHT, 3);                                           /* Continue (the page has the row) */
                 menu_cmd("eps", es, sizeof es);
                 CHECK(strstr(es, "ep 3 eq 1"));
-                press(VK_DOWN, 3);
+                press(VK_DOWN, 3), press(VK_DOWN, 3);   /* Player 1 plays (Change Places), then Start */
                 unsigned ao2 = g_act_orig_calls;
                 cur = 1;
                 memcpy(pe + 0x408, &cur, 4);
@@ -692,7 +692,7 @@ int main(void)
                 CHECK(menu_test_act(pe, 0, 0, fake_act_orig) == 1);
                 frames(3);
                 press(VK_RIGHT, 3);                                           /* episode 1 */
-                press(VK_DOWN, 3), press(VK_DOWN, 3);                         /* the Start row */
+                press(VK_DOWN, 3), press(VK_DOWN, 3), press(VK_DOWN, 3);                       /* the Start row */
                 g_pad[0] = XINPUT_GAMEPAD_A;
                 frames(3);
                 g_pad[0] = 0;

@@ -281,6 +281,7 @@ int main(void)
     CHECK(ia_central_ctx_ex(0, 0, 0, 1, 1));
     CHECK(!ia_central_ctx_ex(0, 0x1000u, 0, 1, 1));
     CHECK(!ia_central_ctx_ex(0, 0, 1, 1, 0));
+    CHECK(ia_is_door2p_vt(0x01037BA0u) && !ia_is_door2p_vt(0x01037950u));   /* rel035: uOMShutterBill (3-1 roller shutter) is a two-person door, its wait state vtable is not */
     CHECK(ia_is_door2p_vt(0x01038528u) && ia_is_door2p_vt(0x01038900u) && ia_is_door2p_vt(0x01050690u) && ia_is_door2p_vt(0x01038BC8u) && !ia_is_door2p_vt(0x010422B8u));
     CHECK(ia_is_switch_vt(0x01041BE0u) && ia_is_switch_vt(0x01042080u) && ia_is_switch_vt(0x01053420u) && ia_is_switch_vt(0x010422B8u) && !ia_is_switch_vt(0x01038528u));
     CHECK(!ia_pick_ex(60, 0, 70, 0, 1, 0, 1));   /* P1 closer at switch: P2 cannot keep via IA_HYST */

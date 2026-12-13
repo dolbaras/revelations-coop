@@ -157,9 +157,16 @@ static inline int ia_list_cls_ok(int list_idx, unsigned cls)
     return list_idx == 0 ? base == 0x80060000u : (base == 0x80040000u || base == 0x80050000u);
 }
 /* rel028 (issue #3 Ep 2-1): uDoor2pBase & subclasses natively coordinate both P1 (0x67AF10) and P2 (0x67D850); single-player takeover steals the icon and cancels P1's wait state. */
+/* rel035 (issue #3, Ep 3-1 roller shutter, tester log 2026-12-11): uOMShutterBill (vtable 0x01037BA0, DTI parent uDoor2pBase, closed state cOMShutterBillClosedState : cDoor2pBaseClosedState) was the one
+ * uDoor2pBase subclass missing here: the nearest-human rule took the shutter's prompt for the second human and cancelled the first human's cDoor2pBaseWaitState_PL for good.
+ * R1_LAB_D2P_UNLIST_CAVE (lab builds only, never defined in the product): the 2-1 cave shutter is left out of the list = the same flaw on a shutter the lab can reach. */
 static inline int ia_is_door2p_vt(unsigned vt)
 {
-    return vt == 0x01038BC8u || vt == 0x01038528u || vt == 0x01038900u || vt == 0x01050690u ||
+#ifdef R1_LAB_D2P_UNLIST_CAVE
+    if (vt == 0x01038528u)
+        return 0;
+#endif
+    return vt == 0x01038BC8u || vt == 0x01038528u || vt == 0x01038900u || vt == 0x01050690u || vt == 0x01037BA0u ||
            vt == 0x01038060u || vt == 0x01042E40u || vt == 0x01043180u || vt == 0x01042FE0u || vt == 0x010366B8u;
 }
 /* rel028 (issue #3 Ep 4-1): elevator / room-load switches (uCommonElevatorSwitch / uOMElevatorSwitch / uLoadRoomSwitch). */
