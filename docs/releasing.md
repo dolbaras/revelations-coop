@@ -190,13 +190,13 @@ GitHub never reports a pre-release as "latest", so a pre-release is never instal
 | Fix release | `0.3.2` (tag `v0.3.2`, NOT a pre-release, Latest once published) | PREPARED 2026-12-04, NOT published (needs the owner's word); branch `rel032` (from `rel031`): the story's lock of the second human kept 3 s (`capkeep1.h` `ck_unlock_wanted`: Episode 2-1 help-up), the walk arrival 20 s / 350 u, the zone result word per zone class (`ck_zone_result`: Episode 3-1 Hunters), the lift's who-is-inside hook (`capture.c` `hook_elev`, 0x64F3A0: Episode 3-1 elevator); `R1_VERSION` in `native/r1.h` is `0.3.2` |
 | Fix release | `0.3.3` (tag `v0.3.3`, NOT a pre-release, Latest once published) | PREPARED 2026-12-06, NOT published (needs the owner's word); branch `rel033` (from `rel032`): the story's equip of the Genesis no longer starts the second human's split exchange (`scan1.h` `sc_cur_sample`, `scan1.c` `cur_pass` / `unit_in_genesis_s`: Episode 1-3, issue #3); `R1_VERSION` in `native/r1.h` is `0.3.3` |
 | Feature release | `0.3.4` (tag `v0.3.4`, NOT a pre-release, Latest once published) | PREPARED 2026-12-11, NOT published (needs the owner's word); branch `rel034` (from `rel033`): the Campaign page's "Episode Select" row and screen (`native/episel1.h` model, `menu.c` glue, `lobby1_text.c` texts, `warp.c` episode record override `warp_episode_arm`); `R1_VERSION` in `native/r1.h` is `0.3.4` |
-| Fix + feature release | `0.3.5` (tag `v0.3.5`, NOT a pre-release, Latest once published) | PREPARED 2026-12-13, NOT published (needs the owner's word); branch `rel035` (from `rel034`): the roller shutter uOMShutterBill joins the two-person door list (`interact1.h` `ia_is_door2p_vt`, port entry), Episode Select change places (`episel1.h`, `menu.c` `eps_commit_role`) |
+| Fix + feature release | `0.3.5` (tag `v0.3.5`, NOT a pre-release, Latest once published) | PUBLISHED 2026-12-13 (v0.3.5, Latest; public commit 9a609ec; zip sha256 85c4e964..., setup 98e6e1e8..., Steam DLL 268bfc05...); branch `rel035` (from `rel034`): the roller shutter uOMShutterBill joins the two-person door list (`interact1.h` `ia_is_door2p_vt`, port entry), Episode Select change places (`episel1.h`, `menu.c` `eps_commit_role`) |
 
 Rules: never publish a full release with a version below `0.1.0`; never mark `v0.1.0` or higher as a pre-release while it should reach players; no "RC" wording anywhere (title,
 notes, tag message, README). Both players need the same package: the network hello carries the mod version (`R1_VERSION`) and refuses another one with a reason; a release that
 changes a message layout also bumps `CP_PROTO_VERSION` (`native/coop_proto.h`).
 
-## 0.3.5 (fix + feature release; prepared 2026-12-13, not published)
+## 0.3.5 (fix + feature release; published 2026-12-13)
 
 - **Number:** `0.3.5`: branch `rel035` of the lab (worktree `work\wt-rel035`, never pushed) from `rel034` d8f50f0. `R1_VERSION` is `0.3.5`; `CP_PROTO_VERSION` stays 4 (no new message). New game address: the vtable `0x01037BA0` of `uOMShutterBill` (`port/b2019-0223.json`: `0x1037BA0` -> `0x103BFF0`).
 - **Package and checks:** see `lab\publish-0.3.5-checklist.md`.
