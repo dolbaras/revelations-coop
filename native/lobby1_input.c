@@ -6,7 +6,7 @@
 
 #include "lobby1.h"
 
-enum { I_UP, I_DOWN, I_LEFT, I_RIGHT, I_ENTER, I_SPACE, I_ESC, I_F6, I_PUP, I_PDN, I_PLF, I_PRT, I_PA, I_PB, I_PBACK, I_BS, I_DEL, I_COUNT };
+enum { I_UP, I_DOWN, I_LEFT, I_RIGHT, I_ENTER, I_SPACE, I_ESC, I_F6, I_PUP, I_PDN, I_PLF, I_PRT, I_PA, I_PB, I_PBACK, I_BS, I_DEL, I_PY, I_COUNT };
 
 void l1_input_reset(l1_input *in) { memset(in, 0, sizeof *in); }
 
@@ -75,6 +75,7 @@ int l1_input_poll(l1_input *in, const l1_raw *raw, unsigned now, int open, l1_ev
     down[I_PA] = (b & 0x1000) != 0;
     down[I_PB] = (b & 0x2000) != 0;
     down[I_PBACK] = (b & 0x0020) != 0;
+    down[I_PY] = (b & 0x8000) != 0;
     down[I_BS] = raw->backspace;
     down[I_DEL] = raw->del;
     if (!in->init) {   /* the first poll after a reset: whatever is held now (the opening key) does not count until it was released once */
@@ -111,6 +112,7 @@ int l1_input_poll(l1_input *in, const l1_raw *raw, unsigned now, int open, l1_ev
     if (edge_or_repeat(in, I_PA, down[I_PA], now, 0)) PUSH(L1E_OK);
     if (edge_or_repeat(in, I_ESC, down[I_ESC], now, 0)) PUSH(L1E_BACK);
     if (edge_or_repeat(in, I_PB, down[I_PB], now, 0)) PUSH(L1E_BACK);
+    if (edge_or_repeat(in, I_PY, down[I_PY], now, 0)) PUSH(L1E_SWITCH);   /* rel036: the Campaign Lobby's "Switch character" (the other screens ignore it) */
     if (f6) PUSH(L1E_BACK);
     if (pback) PUSH(L1E_BACK);
     if (edge_or_repeat(in, I_BS, down[I_BS], now, 1)) PUSH(L1E_BACKSPACE);

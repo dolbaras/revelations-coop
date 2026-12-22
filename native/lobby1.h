@@ -97,6 +97,13 @@ enum l1_text {
     L1T_EPS_GUEST,          /* blocked: a network guest, the host chooses */
     L1T_EPS_HINT,           /* the hint line: left / right changes a value, the solo save is not written */
     L1T_EPS_ARMED,          /* the strip while an episode is armed: %s = "Episode 5 - Secrets Uncovered" */
+    /* rel036 (the owner's request of 2026-12-14, the tester's mockup): the ONE Campaign Lobby (episel1.h; our wording, not read by native speakers) */
+    L1T_CL_TITLE,           /* the screen's title: "Campaign Lobby" */
+    L1T_CL_MAIN,            /* "Main character" (the Raid lobby's word for player 1's place) */
+    L1T_CL_SECOND,          /* "Secondary character" */
+    L1T_CL_HELP_EP,         /* the help line of the Episode Select row */
+    L1T_CL_HELP_OUTFIT,     /* ... of the Select Outfit row */
+    L1T_CL_HELP_COOP,       /* ... of the Co-Op Play row */
     L1T_COUNT
 };
 /* the game's own strings (Coop_<lang>.gmd, the Raid mode's online texts, in all 13 languages) that the network lobby quotes: menu.c loads them for the running language
@@ -122,6 +129,9 @@ enum l1_stock {
     L1K_RESTART_TXT,   /* restart_txt "Restart game from last checkpoint." */
     /* rel034 Episode Select: the game's own words (13 languages): New Game+, the 12 episodes and their titles (campaign_<lang>.gmd) */
     L1K_NEWPLUS,       /* Title_<lang>.gmd menu_newgame_plus "New Game+" */
+    L1K_OUTFIT,        /* rel036: Title_<lang>.gmd menu_costume "Select Outfit" (the Campaign page's own row) */
+    L1K_STARTS,        /* rel036: Coop_<lang>.gmd gamestart_info "Starts the game." (the Raid lobby's help line of its Ready row) */
+    L1K_SWITCH,        /* rel036: Coop_<lang>.gmd character_button_info "Change characters." (the Raid lobby's key legend of the Y button) */
     L1K_EP01, L1K_EP02, L1K_EP03, L1K_EP04, L1K_EP05, L1K_EP06, L1K_EP07, L1K_EP08, L1K_EP09, L1K_EP10, L1K_EP11, L1K_EP12,   /* episode_01 .. episode_12 */
     L1K_EPT01, L1K_EPT02, L1K_EPT03, L1K_EPT04, L1K_EPT05, L1K_EPT06, L1K_EPT07, L1K_EPT08, L1K_EPT09, L1K_EPT10, L1K_EPT11, L1K_EPT12,   /* episode_title_01 .. 12 */
     L1K_COUNT
@@ -207,7 +217,7 @@ typedef struct {
 } l1_env;
 
 /* ---- input ---- */
-enum { L1E_NONE = 0, L1E_UP, L1E_DOWN, L1E_LEFT, L1E_RIGHT, L1E_OK, L1E_BACK, L1E_CLICK, L1E_HOVER, L1E_CHAR, L1E_BACKSPACE, L1E_CLEAR };   /* L1E_CLEAR (fix024): Delete empties the address */
+enum { L1E_NONE = 0, L1E_UP, L1E_DOWN, L1E_LEFT, L1E_RIGHT, L1E_OK, L1E_BACK, L1E_CLICK, L1E_HOVER, L1E_CHAR, L1E_BACKSPACE, L1E_CLEAR, L1E_SWITCH };   /* L1E_CLEAR (fix024): Delete empties the address */
 typedef struct { int kind; int row; int ch; } l1_event;   /* ch: the typed character for L1E_CHAR (printable ASCII) */
 
 /* ---- what to draw ---- */
@@ -243,6 +253,15 @@ typedef struct {
     int pads;           /* gamepads connected: the legend shows round A / B buttons, else keyboard keys */
     char net_status[400];            /* network status line (network modes): what the link is doing and what to do next */
     int net_status_kind;             /* L1S_* */
+    /* rel036: the Campaign Lobby layout (episel1.h): a menu on the left, the episode card and the two portraits on the right (overlay.c draw_campaign) */
+    int camp;                        /* 1 = this layout (rows = the menu; the others are not used) */
+    int ep_tile;                     /* the episode's picture (a tile of the game's thumb_ID atlas, -1 = none) */
+    char ep_num[48], ep_title[96];   /* "Episode 11" / "Revelations" (empty while the save decides) */
+    char eq_label[48], eq_text[160]; /* the equipment row's word and its value, shown on the card */
+    char pl_who[2][96];              /* "PLAYER 1 (Main character)" */
+    char pl_name[2][96];             /* "Jill (lead character)" */
+    int pl_tile[2];                  /* the portrait (a tile of the game's thumb_ID atlas, -1 = none) */
+    char leg_y[48];                  /* the Y legend ("Switch character"), "" = not offered */
 } l1_view;
 
 enum { L1R_NONE = 0, L1R_CLOSE, L1R_NET_START, L1R_NET_STOP, L1R_NET_KICK, L1R_NET_INVITE,

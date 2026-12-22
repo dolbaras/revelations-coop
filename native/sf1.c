@@ -213,7 +213,7 @@ int sf1_remote_stream(sf1_t *s, uint32_t id, int32_t value, int32_t cur, uint32_
         return out(why, SF1_W_NONE, SF1_APPLY);
     }
     if (cur == 0) return out(why, SF1_W_SAME, SF1_SKIP);
-    if (i >= 0 && s->rset_ms[i] && (uint32_t)(now - s->rset_ms[i]) < SF1_HOLD_MS) {
+    if (i >= 0 && s->rset_ms[i] && (int32_t)(now - s->rset_ms[i]) < (int32_t)SF1_HOLD_MS) {
         if (s->nhold >= SF1_MAXHOLD) {
             s->st.hold_full++, s->st.stream_applied++;
             return out(why, SF1_W_HOLDFULL, SF1_APPLY);

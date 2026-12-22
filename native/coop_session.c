@@ -639,7 +639,7 @@ static void handle_world(cs_t *s, int from_pid, const cp_msg *m, const uint8_t *
     s->rx_world++;
     if (s->role == CN_ROLE_HOST)
         for (int i = 1; i < CP_MAX_PLAYERS; i++)
-            if (i != src && s->pl[i].used && s->pl[i].connected && s->pl[i].hello_done) cn_send(s->net, s->pl[i].peer, CP_CH_STATE, 0, raw, len);
+            if (i != src && s->pl[i].used && s->pl[i].connected && s->pl[i].hello_done) cn_send(s->net, s->pl[i].peer, CP_CH_WORLD, 0, raw, len);
 }
 
 /* PAD: unreliable, sequenced; kept for the game thread in a ring (the newest 64). Records are numbered per sender and a packet may repeat the newest record (keepalive), so the
@@ -659,7 +659,7 @@ static void handle_pad(cs_t *s, int from_pid, const cp_msg *m, const uint8_t *ra
     s->rx_pad++;
     if (s->role == CN_ROLE_HOST)
         for (int i = 1; i < CP_MAX_PLAYERS; i++)
-            if (i != src && s->pl[i].used && s->pl[i].connected && s->pl[i].hello_done) cn_send(s->net, s->pl[i].peer, CP_CH_STATE, 0, raw, len);
+            if (i != src && s->pl[i].used && s->pl[i].connected && s->pl[i].hello_done) cn_send(s->net, s->pl[i].peer, CP_CH_PAD, 0, raw, len);
 }
 
 static void handle_heartbeat(cs_t *s, int from_pid, const cp_heartbeat *h)
@@ -1278,7 +1278,7 @@ int cs_send_world(cs_t *s, unsigned kind, const void *body, unsigned len)
         cp_world *wd = &m.u.world;
         wd->pid = (uint8_t)s->pid, wd->kind = (uint8_t)kind, wd->seq = ++s->world_seq, wd->t_ms = now_of(s), wd->epoch = s->epoch, wd->len = (uint16_t)len;
         if (len) memcpy(wd->body, body, len);
-        broadcast(s, CP_CH_STATE, 0, &m, -1);
+        broadcast(s, CP_CH_WORLD, 0, &m, -1);
         s->tx_world++;
         ok = 1;
     }
@@ -1297,7 +1297,7 @@ int cs_send_pad(cs_t *s, const cp_pad *in)
         m.type = CP_PAD;
         m.u.pad = *in;
         m.u.pad.pid = (uint8_t)s->pid, m.u.pad.epoch = s->epoch, m.u.pad.flags &= CP_PAD_FLAGS_MASK;
-        broadcast(s, CP_CH_STATE, 0, &m, -1);
+        broadcast(s, CP_CH_PAD, 0, &m, -1);
         s->tx_pad++;
         ok = 1;
     }
@@ -1469,8 +1469,8 @@ void cs_status(cs_t *s, char *out, size_t size)
     }
     cn_stats ns;
     cn_get_stats(s->net, &ns);
-    snprintf(out + o, size - o, "\n  tx state=%u event=%u; rx event=%u hb=%u bad=%u; transport in %u+%u pk %u+%u B, out %u+%u pk %u+%u B", s->st.tx_state, s->st.tx_event, s->st.rx_event, s->st.hb_rx,
-             s->st.rx_bad, ns.pk_in[0], ns.pk_in[1], ns.by_in[0], ns.by_in[1], ns.pk_out[0], ns.pk_out[1], ns.by_out[0], ns.by_out[1]);
+    snprintf(out + o, size - o, "\n  tx state=%u event=%u; rx event=%u hb=%u bad=%u; transport in %u+%u+%u+%u pk %u+%u+%u+%u B, out %u+%u+%u+%u pk %u+%u+%u+%u B", s->st.tx_state, s->st.tx_event, s->st.rx_event, s->st.hb_rx,
+             s->st.rx_bad, ns.pk_in[0], ns.pk_in[1], ns.pk_in[2], ns.pk_in[3], ns.by_in[0], ns.by_in[1], ns.by_in[2], ns.by_in[3], ns.pk_out[0], ns.pk_out[1], ns.pk_out[2], ns.pk_out[3], ns.by_out[0], ns.by_out[1], ns.by_out[2], ns.by_out[3]);
     LeaveCriticalSection(&s->lock);
 }
 

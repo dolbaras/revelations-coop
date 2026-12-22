@@ -166,6 +166,9 @@ typedef struct {
     float jump_xz;          /* from here: teleport at once, even inside the rate limit (default 500) */
     int soft_ms;            /* an error between soft and hard that lasts this long is teleported (default 1500) */
     int min_tp_ms;          /* at most one teleport per this (default 750), jumps and resumes excepted (250) */
+    int glide;              /* rel036: 1 = the soft band is closed by a smooth glide (p1_glide_step) and the soft state holds down to soft_xz / 2 (default 0 = OFF: not proven live, see notes/release-036-prep.md; REV1_GLIDE=1 / `net pad set glide 1` switch it on) */
+    float glide_tau_ms;     /* the time constant of the glide: each pass closes 1 - exp(-dt / tau) of the error (default 350) */
+    float glide_speed;      /* the most the glide moves the puppet, units per second (default 320: a walk) */
 } p1_corr_cfg;
 
 enum { P1_C_NONE = 0, P1_C_SOFT = 1 /* inside the soft band: the caller may nudge (dir / strength), nothing was written */, P1_C_TP = 2, P1_C_WAIT = 3 /* a correction is wanted but not possible now (no unit / no fresh sample / hold) */ };
@@ -179,6 +182,8 @@ typedef struct {
 } p1_corr_result;
 
 void p1_corr_defaults(p1_corr_cfg *c);
+/* rel036: how far the puppet moves toward the target this pass (units): time based (dt_ms of the pass, 0..100 counted), exponential with glide_tau_ms, capped by glide_speed, never past the target */
+float p1_glide_step(float err_xz, uint32_t dt_ms, const p1_corr_cfg *cfg);
 /* Once per logic frame after p1_rx_tick. Axes: x and z are the ground plane, y is up (RE engine). */
 int p1_correct(p1_rx *r, uint32_t now_ms, const p1_corr_cfg *cfg, const p1_unit_ops *ops, p1_corr_result *res);
 

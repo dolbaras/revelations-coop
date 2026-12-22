@@ -365,6 +365,19 @@ void p1_tx_status(const p1_tx *t, char *out, size_t size)
 void p1_corr_defaults(p1_corr_cfg *c)
 {
     c->soft_xz = 40.0f, c->hard_xz = 200.0f, c->hard_y = 120.0f, c->jump_xz = 500.0f, c->soft_ms = 1500, c->min_tp_ms = 750;
+    c->glide = 0, c->glide_tau_ms = 350.0f, c->glide_speed = 320.0f;
+}
+
+float p1_glide_step(float err_xz, uint32_t dt_ms, const p1_corr_cfg *cfg)
+{
+    p1_corr_cfg d;
+    if (!cfg) p1_corr_defaults(&d), cfg = &d;
+    if (err_xz <= 0.0f || dt_ms == 0 || cfg->glide_tau_ms <= 0.0f) return 0.0f;
+    if (dt_ms > 100) dt_ms = 100;   /* a long gap (a stall, a pause) must not become one big step */
+    float s = err_xz * (1.0f - expf(-(float)dt_ms / cfg->glide_tau_ms));
+    float cap = cfg->glide_speed * (float)dt_ms / 1000.0f;
+    if (s > cap) s = cap;
+    return s > err_xz ? err_xz : s;
 }
 
 int p1_correct(p1_rx *r, uint32_t now, const p1_corr_cfg *cfgp, const p1_unit_ops *ops, p1_corr_result *res)
@@ -405,12 +418,13 @@ int p1_correct(p1_rx *r, uint32_t now, const p1_corr_cfg *cfgp, const p1_unit_op
     if (reason == P1_R_NONE) {
         if (exz >= cfg.jump_xz) reason = P1_R_JUMP, limit = 250;
         else if (exz >= cfg.hard_xz || ey >= cfg.hard_y) reason = P1_R_HARD;
-        else if (exz >= cfg.soft_xz) {
+        else if (exz >= cfg.soft_xz || (cfg.glide && r->soft_on && exz >= cfg.soft_xz * 0.5f)) {   /* (glide: once in the soft state it holds down to half of the band, so the glide ends close to the target) */
             if (!r->soft_on) r->soft_on = 1, r->soft_since = now;
             if (tdiff(now, r->soft_since) >= cfg.soft_ms) reason = P1_R_SOFT_TIMEOUT;
             else {
                 res->strength = (exz - cfg.soft_xz) / (cfg.hard_xz - cfg.soft_xz);
                 if (res->strength > 1.0f) res->strength = 1.0f;
+                if (res->strength < 0.0f) res->strength = 0.0f;
                 r->st.soft_ticks++;
                 return res->action = P1_C_SOFT;
             }

@@ -47,7 +47,7 @@ typedef struct cn_ops {
 } cn_ops;
 
 typedef struct {
-    uint32_t pk_in[2], pk_out[2], by_in[2], by_out[2];   /* per channel */
+    uint32_t pk_in[4], pk_out[4], by_in[4], by_out[4];   /* per channel */
     uint32_t connects, disconnects;
 } cn_stats;
 

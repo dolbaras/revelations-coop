@@ -51,6 +51,13 @@ static inline int ck_hold_release(int on, int story_wait, int play_view, int idx
  * (demo FSM) locks both humans and starts its whole-view camera about 1 s later; unlocking the second human inside that second left him in MoveState where the scene's own motion (Jessica helping Chris
  * up, motion 3861) was overwritten by his idle and the script waited for ever for his "motion ended": a lock younger than CK_LOCK_GRACE_MS stays). Never the own human, never the dead (E1C bit 0), only a human (kind 1). */
 #define CK_LOCK_GRACE_MS 3000u
+/* rel036: the age of a timestamp that was stored as `GetTickCount() | 1` (so up to 1 ms AHEAD of now on an even tick): the unsigned `now - since` wrapped to ~4 billion in the same pass and every
+ * "younger than N ms" grace below was skipped on half of all starts (the lock grace above, the hold grace, the unbind pause, the story examine's 120 s guard). A stamp in the future is age 0. */
+static inline unsigned ck_age_ms(unsigned now, unsigned since)
+{
+    int d = (int)(now - since);
+    return d > 0 ? (unsigned)d : 0u;
+}
 static inline int ck_unlock_wanted(int unlock_on, unsigned e1c, unsigned slot, int own, unsigned kind, int play, unsigned since_ms, unsigned lock_age_ms)
 {
     if (!unlock_on || !play || !(e1c & 4u) || (e1c & 1u) || slot > 1 || (int)slot == own || kind != 1) return 0;

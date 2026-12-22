@@ -105,10 +105,10 @@ static void inbox_push(cn_t *c, int type, int peer, int channel, uint8_t *data, 
 {
     qin *n = (qin *)calloc(1, sizeof *n);
     n->ev.type = type, n->ev.peer = peer, n->ev.channel = channel, n->ev.data = data, n->ev.len = len, n->ev.t_ms = t_ms;
-    if (type == CN_EV_RECEIVE && channel == CP_CH_STATE) {
+    if (type == CN_EV_RECEIVE && channel != CP_CH_CONTROL) {
         if (c->in_unrel >= 256) {   /* the game thread is away (level load): drop the oldest unreliable message */
             qin **pp = &c->in_head;
-            while (*pp && !((*pp)->ev.type == CN_EV_RECEIVE && (*pp)->ev.channel == CP_CH_STATE)) pp = &(*pp)->next;
+            while (*pp && !((*pp)->ev.type == CN_EV_RECEIVE && (*pp)->ev.channel != CP_CH_CONTROL)) pp = &(*pp)->next;
             if (*pp) {
                 qin *d = *pp;
                 *pp = d->next;
@@ -305,7 +305,7 @@ int cn_recv(cn_t *c, cn_event *ev)
     if (n) {
         c->in_head = n->next;
         if (!c->in_head) c->in_tail = NULL;
-        if (n->ev.type == CN_EV_RECEIVE && n->ev.channel == CP_CH_STATE) c->in_unrel--;
+        if (n->ev.type == CN_EV_RECEIVE && n->ev.channel != CP_CH_CONTROL) c->in_unrel--;
         *ev = n->ev;
         free(n);
     }

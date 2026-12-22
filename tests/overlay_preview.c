@@ -10,6 +10,7 @@
 
 #include "../native/overlay.h"
 #include "../native/gmdtext.h"
+#include "../native/episel1.h"
 
 /* ready1: with a 7th argument (the game's nativePC\msg folder) the stock texts of each language come from its own GMD banks, as menu.c load_stock does */
 static void load_stock_texts(const char *msgdir, int lang)
@@ -114,6 +115,22 @@ int main(int argc, char **argv)
                 write_bmp(path, px, w, h);
             }
             l1_free(l);
+        }
+        /* rel036: the Campaign Lobby: Episode 11 on Ready (pad legend), Episode 2 with the characters switched on the equipment row (keyboard legend), a guest, Off */
+        for (int cs = 0; cs < 5; cs++) {
+            eps_t ce;
+            eps_open(&ce, lang, (1u << EPS_EQ_CONT) | (1u << EPS_EQ_PLUS) | EPS_AV_OUTFIT, cs == 3 ? EPS_BLOCK_GUEST : cs == 4 ? EPS_BLOCK_COOP : EPS_BLOCK_NONE, cs == 0 ? 11 : cs == 1 ? 2 : cs == 2 ? 9 : cs == 3 ? 5 : 0, cs == 1 ? EPS_EQ_CONT : 0, cs == 1 ? 0 : 2);
+            eps_set_role(&ce, cs == 1 ? L1_PARTNER : L1_LEAD, 0);
+            ce.sel = cs == 1 ? EPS_ROW_EQUIP : cs == 2 ? EPS_ROW_EPISODE : EPS_ROW_START;
+            memset(&sc, 0, sizeof sc);
+            sc.kind = OV_LOBBY, sc.lang = lang;
+            eps_view(&ce, &sc.v);
+            unsigned *px = NULL;
+            char path[512];
+            if (overlay_render_to_bitmap(&sc, w, h, &px)) {
+                snprintf(path, sizeof path, "%s/camp%d_%s.bmp", dir, cs, l1_lang_codes[lang]);
+                write_bmp(path, px, w, h);
+            }
         }
         /* network rows (env.net_rows = 1): Host, waiting for the other player, with this PC's address; the status line and the packed rows */
         {

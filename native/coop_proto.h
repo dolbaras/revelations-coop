@@ -13,9 +13,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define CP_PROTO_VERSION 4u   /* layout of the messages below (2: STATE grew from 40 to 60 bytes, stage 5; 3: CP_PAD, the partner's pad record for the Revelations 1 puppet;
-                                 4 (fix024): CP_PAD may end with a frame byte: the records of a keyboard / mouse sender carry a WORLD move vector) */
-#define CP_PROTO_MIN 4u       /* oldest version this build still talks: a version 2 peer does not know CP_PAD (it would drop the pad records silently and the puppet would stand), so it is refused at HELLO by the version gate */
+#define CP_PROTO_VERSION 5u   /* layout of the messages below (2: STATE grew from 40 to 60 bytes, stage 5; 3: CP_PAD, the partner's pad record for the Revelations 1 puppet;
+                                 4 (fix024): CP_PAD may end with a frame byte: the records of a keyboard / mouse sender carry a WORLD move vector;
+                                 5 (rel036, issue #5 claim 5): CP_PAD travels on its own channel 2 and CP_WORLD on channel 3 (CP_STATE and the heartbeat stay on 1): one unreliable-sequenced channel dropped a delayed record of one kind when a record of another kind had arrived first) */
+#define CP_PROTO_MIN 5u       /* oldest version this build still talks: a version 2 peer does not know CP_PAD (it would drop the pad records silently and the puppet would stand), so it is refused at HELLO by the version gate */
 #define CP_MAGIC 0x50433152u  /* bytes 'R' '1' 'C' 'P' */
 #define CP_MAX_PLAYERS 4
 #define CP_NAME_MAX 24
@@ -26,8 +27,8 @@
 #define CP_WORLD_MAX 400       /* body of a WORLD message (stage 6: enemy / object records, unreliable) */
 #define CP_MAX_PACKET 512     /* every message of this protocol fits (state 60, lobby ~ 4 * 32) */
 
-/* transport channels: 0 = reliable + ordered, 1 = unreliable + sequenced (newest wins) */
-enum { CP_CH_CONTROL = 0, CP_CH_STATE = 1, CP_CHANNELS = 2 };
+/* transport channels: 0 = reliable + ordered; 1 = STATE + heartbeat, 2 = PAD, 3 = WORLD: each unreliable + sequenced (newest wins, per channel) */
+enum { CP_CH_CONTROL = 0, CP_CH_STATE = 1, CP_CH_PAD = 2, CP_CH_WORLD = 3, CP_CHANNELS = 4 };
 
 enum cp_type {
     CP_HELLO = 0x01,        /* client -> host, first message after connect */

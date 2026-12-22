@@ -725,21 +725,39 @@ static const char *const T[L1T_COUNT][L1_LANGS] = {
                        "Escolher episódio: %s. O próximo início a partir do menu Campanha ($1, $2 ou $3) começa ali.", "选择章节：%s。下次从战役菜单（$1、$2 或 $3）开始时，将从这里开始。",
                        "選擇章節：%s。下次從戰役選單（$1、$2 或 $3）開始時，將從這裡開始。"},
 
+    /* rel036 Campaign Lobby (our wording, not read by native speakers) */
+    [L1T_CL_TITLE] = {"Campaign Lobby", "Salon de la campagne", "Lobby campagna", "Kampagnen-Lobby", "Sala de campaña", "キャンペーンロビー", "Лобби кампании", "Poczekalnia kampanii", "Campagnelobby", "Sala da campanha", "Lobby da campanha", "战役大厅", "戰役大廳"},
+    [L1T_CL_MAIN] = {"Main character", "Personnage principal", "Personaggio principale", "Hauptfigur", "Personaje principal", "メインキャラクター", "Главный персонаж", "Postać główna", "Hoofdpersonage", "Personagem principal", "Personagem principal", "主角色", "主角色"},
+    [L1T_CL_SECOND] = {"Secondary character", "Personnage secondaire", "Personaggio secondario", "Nebenfigur", "Personaje secundario", "サブキャラクター", "Второй персонаж", "Postać poboczna", "Bijpersonage", "Personagem secundária", "Personagem secundário", "副角色", "副角色"},
+    [L1T_CL_HELP_EP] = {"Left / right chooses the episode. Off: the save decides.", "Gauche / droite : choisir l'épisode. Désactivé : la sauvegarde décide.", "Sinistra / destra: scegli l'episodio. No: decide il salvataggio.",
+                        "Links / rechts wählt die Episode. Aus: der Spielstand entscheidet.", "Izquierda / derecha elige el episodio. No: decide la partida guardada.", "左右でエピソードを選びます。オフ：セーブデータに従います。",
+                        "Влево / вправо: выбор эпизода. Выкл.: решает сохранение.", "Lewo / prawo wybiera epizod. Wyłączone: decyduje zapis.", "Links / rechts kiest de aflevering. Uit: de save beslist.",
+                        "Esquerda / direita escolhe o episódio. Desligado: o jogo guardado decide.", "Esquerda / direita escolhe o episódio. Desligado: o jogo salvo decide.", "左右键选择章节。关闭：由存档决定。", "左右鍵選擇章節。關閉：由存檔決定。"},
+    [L1T_CL_HELP_OUTFIT] = {"Opens the game's outfit page; you come back here afterwards.", "Ouvre la page des tenues du jeu ; vous revenez ici ensuite.", "Apre la pagina dei costumi del gioco; poi torni qui.",
+                            "Öffnet die Kostümseite des Spiels; danach kehrst du hierher zurück.", "Abre la página de trajes del juego; después vuelves aquí.", "ゲームのコスチューム画面を開きます。終わるとここに戻ります。",
+                            "Открывает страницу костюмов игры; потом вы вернётесь сюда.", "Otwiera stronę strojów gry; potem wrócisz tutaj.", "Opent de kledingpagina van het spel; daarna kom je hier terug.",
+                            "Abre a página de trajes do jogo; depois volta aqui.", "Abre a página de trajes do jogo; depois você volta aqui.", "打开游戏自带的服装页面，结束后回到这里。", "開啟遊戲內建的服裝頁面，結束後回到這裡。"},
+    [L1T_CL_HELP_COOP] = {"Split screen, layout, gamepads and network: the Co-Op Play page; you come back here afterwards.", "Écran partagé, disposition, manettes et réseau : la page Coop ; vous revenez ici ensuite.",
+                          "Schermo diviso, disposizione, controller e rete: la pagina Co-op; poi torni qui.", "Splitscreen, Anordnung, Controller und Netzwerk: die Koop-Seite; danach kehrst du hierher zurück.",
+                          "Pantalla dividida, disposición, mandos y red: la página Cooperativo; después vuelves aquí.", "分割画面、レイアウト、パッド、ネットワーク：協力プレイの画面を開きます。終わるとここに戻ります。",
+                          "Разделённый экран, расположение, геймпады и сеть: страница кооператива; потом вы вернётесь сюда.", "Podzielony ekran, układ, kontrolery i sieć: strona współpracy; potem wrócisz tutaj.",
+                          "Gesplitst scherm, indeling, gamepads en netwerk: de co-oppagina; daarna kom je hier terug.", "Ecrã dividido, disposição, comandos e rede: a página Cooperativo; depois volta aqui.",
+                          "Tela dividida, disposição, controles e rede: a página Cooperativo; depois você volta aqui.", "分屏、布局、手柄和网络：打开协力页面，结束后回到这里。", "分割畫面、版面、手把和網路：開啟協力頁面，結束後回到這裡。"},
 };
 
 /* ---- the game's own texts (Coop_<lang>.gmd) ---- */
 const char *const l1_stock_labels[L1K_COUNT] = {"coop_error_mes_01", "coop_error_mes_09", "coop_error_mes_12", "coop_guide_mes_10", "coop_guide_mes_27",
                                                 "coop_join", "coop_ready", "coop_notice_kick", "partner_waiting_info", "partner_ready", "partner_recruit",
                                                 "game_setting_menu_01_02", "episode_01", "restart", "restart_txt",
-                                                "menu_newgame_plus", "episode_01", "episode_02", "episode_03", "episode_04", "episode_05", "episode_06", "episode_07", "episode_08", "episode_09", "episode_10", "episode_11", "episode_12",
+                                                "menu_newgame_plus", "menu_costume", "gamestart_info", "character_button_info", "episode_01", "episode_02", "episode_03", "episode_04", "episode_05", "episode_06", "episode_07", "episode_08", "episode_09", "episode_10", "episode_11", "episode_12",
                                                 "episode_title_01", "episode_title_02", "episode_title_03", "episode_title_04", "episode_title_05", "episode_title_06", "episode_title_07", "episode_title_08", "episode_title_09", "episode_title_10", "episode_title_11", "episode_title_12"};
 const char *const l1_stock_banks[L1K_COUNT] = {"Coop", "Coop", "Coop", "Coop", "Coop", "Coop", "Coop", "Coop", "Coop", "Coop", "Coop", "option", "campaign", "cockpit", "cockpit",
-                                              "Title", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign",
+                                              "Title", "Title", "Coop", "Coop", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign",
                                               "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign", "campaign"};
 static const char *const STOCK_EN[L1K_COUNT] = {"The session you are trying to join is already full.", "Connection to the other player has been terminated.", "Failed to join session.",
                                                 "%s has left.", "You have been removed from the Lobby by the host.", "%s has joined.", "%s is ready.", "Do you want to kick %s?",
                                                 "Waiting for other player.", "Ready", "Waiting", "Off", "Episode 1", "Restart", "Restart game from last checkpoint.",
-                                                "New Game+", "Episode 1", "Episode 2", "Episode 3", "Episode 4", "Episode 5", "Episode 6", "Episode 7", "Episode 8", "Episode 9", "Episode 10", "Episode 11", "Episode 12",
+                                                "New Game+", "Select Outfit", "Starts the game.", "Change characters.", "Episode 1", "Episode 2", "Episode 3", "Episode 4", "Episode 5", "Episode 6", "Episode 7", "Episode 8", "Episode 9", "Episode 10", "Episode 11", "Episode 12",
                                                 "Into the Depths", "Double Mystery", "Ghosts of Veltro", "A Nightmare Revisited", "Secrets Uncovered", "Cat and Mouse", "The Regia Solis", "All on the Line", "No Exit",
                                                 "Tangled Webs", "Revelations", "The Queen Is Dead"};
 static char g_stock[L1K_COUNT][256];

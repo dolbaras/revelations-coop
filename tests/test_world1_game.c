@@ -1074,6 +1074,10 @@ static void t_puppet_credit(void)
     CHECK(ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 1, 400, 100000) == 0 && ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 1, 500, 100000) == 1, "unlock: at most every 500 ms");
     CHECK(ck_unlock_wanted(0, 0x4000008e, 1, 0, 1, 1, 100000, 100000) == 0, "unlock: switched off (lab A/B)");
     CHECK(ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 1, 100000, 1000) == 0 && ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 1, 100000, CK_LOCK_GRACE_MS) == 1, "unlock: a young lock (a scene's own, its camera starts within a second) stays");
+    /* rel036: a stamp stored as GetTickCount() | 1 is up to 1 ms ahead of now: the age is 0, never ~4 billion (the grace was skipped on every even tick) */
+    CHECK(ck_age_ms(1000, 1001) == 0 && ck_age_ms(1001, 1001) == 0 && ck_age_ms(1002, 1001) == 1 && ck_age_ms(5000, 1001) == 3999, "age: a stamp one ms ahead of now is age 0 (even tick), later ages are exact");
+    CHECK(ck_age_ms(0xFFFFFFF0u, 0xFFFFFFF1u) == 0 && ck_age_ms(5, 0xFFFFFFF1u) == 20, "age: also across the 49-day tick wrap");
+    CHECK(ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 1, 100000, ck_age_ms(2000, 2001)) == 0, "unlock: a lock stamped at an even tick keeps the 3 s grace in the same pass");
     /* rel032 item 6: the zone result word (Parker 4, Jessica 8): a one-class zone reports its class only (the Hunters scene tests HitPlayer == 4) */
     CHECK(ck_zone_result(4, 4, 8, 4) == 4 && ck_zone_result(8, 4, 8, 4) == 4 && ck_zone_result(12, 4, 8, 4) == 4, "zone: a Parker-only zone reports 4 whichever human is inside (not 12)");
     CHECK(ck_zone_result(8, 4, 8, 8) == 8 && ck_zone_result(4, 4, 8, 8) == 8, "zone: a Jessica-only zone reports 8");

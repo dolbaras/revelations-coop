@@ -348,6 +348,8 @@ static struct {
     int tried, ok, sprites_ok;
     gt_font *font[4][2];   /* [language class][0 caption face, 1 body face] */
     gt_img common;
+    gt_img thumb;   /* rel036: the Raid lobby's picture atlas (title.arc id_bhr\02_icon\tex_HD\thumb_ID): stage pictures and portraits */
+    int thumb_ok;
     rt_rect spr[SPR_COUNT];
     unsigned stat_real, stat_gdi;   /* strings drawn with the real face / by GDI */
     float capmid[4][2];             /* vertical middle of a capital H inside the glyph cell, atlas pixels (0 = not measured) */
@@ -359,6 +361,7 @@ static void rt_free(void)
         for (int r = 0; r < 2; r++)
             if (c != 1) gt_font_free(RT.font[c][r]);   /* class 1 (Japanese) shares the pointers of class 0: one free only */
     gt_img_free(&RT.common);
+    gt_img_free(&RT.thumb);
     memset(&RT, 0, sizeof RT);
 }
 
@@ -421,6 +424,23 @@ static void rt_init(void)
                 if (RT.spr[i].w < 4 || RT.spr[i].h < 4) RT.sprites_ok = 0;
         }
         free(t);
+    }
+    {   /* rel036: the picture atlas of the Campaign Lobby, from title.arc next to resident.arc (a missing atlas leaves plain frames) */
+        char tp[520];
+        snprintf(tp, sizeof tp, "%s", path);
+        char *sl = strrchr(tp, '\\');
+        char *sl2 = strrchr(tp, '/');
+        if (sl2 > sl) sl = sl2;
+        if (sl && (size_t)(sl - tp) + 11 < sizeof tp) {
+            strcpy(sl + 1, "title.arc");
+            unsigned tsz = 0;
+            unsigned char *tt = gt_arc_read(tp, "id_bhr\\02_icon\\tex_HD\\thumb_ID", &tsz);
+            if (tt) {
+                if (gt_tex_decode(tt, tsz, &RT.thumb) && RT.thumb.w == 1024 && RT.thumb.h == 1024) RT.thumb_ok = 1;
+                else gt_img_free(&RT.thumb);
+                free(tt);
+            }
+        }
     }
     QueryPerformanceCounter(&q1);
     r1_log("overlay: game material %s (fonts %s, sprites %s) in %lld ms from %s", RT.ok || RT.sprites_ok ? "loaded" : "NOT available", RT.ok ? "ok" : "missing",
@@ -992,9 +1012,179 @@ static void draw_card(const l1_card *c, float x, float y, float w, float h, unsi
     }
 }
 
+/* ---------------------------------------------------------------- rel036: the Campaign Lobby (episel1.h): the Raid lobby's layout with a menu on the left and the episode card and the two portraits on the right.
+ * The pictures are tiles of the game's own atlas id_bhr\02_icon\tex_HD\thumb_ID.tex (title.arc): stage pictures 192 x 108 (5 per row, step 194 / 110, from 2, 2) and portraits 76 x 88
+ * (13 per row, step 78, from x 2, rows at y 844 and 933). */
+static void atlas_draw(const gt_img *im, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh, float amax)
+{
+    if (!im || !im->px) return;
+    float x0 = g_ox + dx * g_scale, y0 = g_oy + dy * g_scale, x1 = g_ox + (dx + dw) * g_scale, y1 = g_oy + (dy + dh) * g_scale;
+    for (int y = (int)floorf(y0); y < (int)ceilf(y1); y++)
+        for (int x = (int)floorf(x0); x < (int)ceilf(x1); x++) {
+            float fx = ((float)x + 0.5f - x0) / (x1 - x0), fy = ((float)y + 0.5f - y0) / (y1 - y0);
+            if (fx < 0 || fx >= 1 || fy < 0 || fy >= 1) continue;
+            float u = sx + fx * sw - 0.5f, v = sy + fy * sh - 0.5f;
+            int iu = (int)floorf(u), iv = (int)floorf(v);
+            float ku = u - (float)iu, kv = v - (float)iv;
+            float acc[4] = {0, 0, 0, 0};
+            for (int j = 0; j < 2; j++)
+                for (int i = 0; i < 2; i++) {
+                    int px = iu + i, py = iv + j;
+                    if (px < (int)sx) px = (int)sx;
+                    if (py < (int)sy) py = (int)sy;
+                    if (px >= (int)(sx + sw)) px = (int)(sx + sw) - 1;
+                    if (py >= (int)(sy + sh)) py = (int)(sy + sh) - 1;
+                    unsigned p = im->px[(size_t)py * (size_t)im->w + (size_t)px];
+                    float wgt = (i ? ku : 1 - ku) * (j ? kv : 1 - kv);
+                    acc[0] += wgt * (float)((p >> 24) & 255), acc[1] += wgt * (float)((p >> 16) & 255), acc[2] += wgt * (float)((p >> 8) & 255), acc[3] += wgt * (float)(p & 255);
+                }
+            float a = acc[0] / 255.0f * amax;
+            if (a > 0.5f) put_dev(x, y, ((unsigned)acc[1] << 16) | ((unsigned)acc[2] << 8) | (unsigned)acc[3], (unsigned)a);
+        }
+}
+
+static void tile_stage(int t, float dx, float dy, float dw, float dh)
+{
+    if (!RT.thumb_ok || t < 0 || t >= 30) return;
+    atlas_draw(&RT.thumb, 2.0f + 194.0f * (float)(t % 5), 2.0f + 110.0f * (float)(t / 5), 192, 108, dx, dy, dw, dh, 255);
+}
+static void tile_face(int t, float dx, float dy, float dw, float dh)
+{
+    if (!RT.thumb_ok || t < 0 || t > 25) return;
+    atlas_draw(&RT.thumb, 2.0f + 78.0f * (float)(t % 13), t < 13 ? 844.0f : 933.0f, 76, 88, dx, dy, dw, dh, 255);
+}
+
+static void line_px(float x0, float y0, float x1, float y1, float t, DWORD argb)
+{
+    float dx = x1 - x0, dy = y1 - y0, len = sqrtf(dx * dx + dy * dy);
+    int n = (int)(len * g_scale) + 1;
+    for (int i = 0; i <= n; i++) {
+        float k = (float)i / (float)n;
+        rect_px(x0 + dx * k - t * 0.5f, y0 + dy * k - t * 0.5f, t, t, argb);
+    }
+}
+
+static void draw_legend_camp(const l1_view *v, float cy)
+{
+    int pad = v->pads > 0;
+    const char *w[3] = {v->leg_y, v->leg_ok, v->leg_back};
+    static const char *const letter[3] = {"Y", "A", "B"}, *const key[3] = {"Y", "Enter", "Esc"};
+    static const unsigned top[3] = {0xF3DC63, 0x7FD35E, 0xE0584F}, bot[3] = {0xB8961C, 0x3D8F2E, 0x9C2A25};
+    float r = 19, gap = 12, between = 56, total = 0, ww[3], kw[3];
+    int n = 0;
+    for (int i = 0; i < 3; i++) {
+        if (!w[i][0]) continue;
+        ww[i] = text_w(w[i], 26, 1, 0.04f, 0);
+        kw[i] = pad ? 2 * r : text_w(key[i], 20, 0, 0.04f, 0) + 24;
+        total += kw[i] + gap + ww[i] + (n ? between : 0);
+        n++;
+    }
+    float x = 960 - total * 0.5f;
+    n = 0;
+    for (int i = 0; i < 3; i++) {
+        if (!w[i][0]) continue;
+        if (n) x += between;
+        n++;
+        if (pad) button_round(x + r, cy, r, top[i], bot[i], letter[i]);
+        else {
+            float kh = 34;
+            rect_px(x, cy - kh / 2, kw[i], kh, 0xE02A3338);
+            frame_px(x, cy - kh / 2, kw[i], kh, 2, 0xFF8A969A);
+            text(key[i], x, cy - kh / 2, kw[i], kh, 20, 0, 0xFFE0E6E8, TA_CENTER_, 0, 0);
+        }
+        x += kw[i] + gap;
+        text(w[i], x, cy - 20, ww[i] + 4, 40, 26, 1, C_TEXT | 0xFF000000, TA_LEFT_, 0.04f, 0);
+        x += ww[i];
+    }
+}
+
+static void draw_campaign(const ov_scene *sc)
+{
+    const l1_view *v = &sc->v;
+    draw_arc(112, 70);
+    g_glow_strength = 0.5f;
+    text(v->title, 360, 56, 1200, 92, 58, 0, 0xFF000000 | C_HI, TA_CENTER_, 0.12f, TF_UP | TF_GLOW);
+    ornament_line(176, 160, 1760, 960);
+    /* the menu on the left: a frame line, the rows separated by faint lines, a ring at the end of each row */
+    const float mx = 200, mw = 600, my = 214, rh = 104;
+    rect_px(mx, my - 8, 3, rh * (float)v->nrows + 16, 0xA0000000 | C_LINE);
+    hline_fade(mx, mx + mw, my - 8, 2.0f, C_LINE, 170, 0.15f);
+    g_hit_n = 0;
+    for (int i = 0; i < v->nrows; i++) {
+        const l1_row *r = &v->rows[i];
+        int sel = i == v->sel;
+        float y = my + rh * (float)i, cyy = y + rh / 2;
+        if (sel) {
+            rect_px(mx + 3, y + 3, mw - 3, rh - 6, 0x2E000000 | 0x1B6B7A);
+            hline_fade(mx, mx + mw, y + rh - 3, 3.0f, C_HI, 230, 0.1f);
+        }
+        hline_fade(mx, mx + mw, y + rh, 1.4f, C_LINE, 110, 0.1f);
+        DWORD col = r->kind == L1V_GREY ? (sel ? 0x86A3A7 : C_GREY) : r->kind == L1V_INFO ? (sel ? C_HI : C_INFO) : sel ? C_HI : C_ITEM;
+        g_glow_strength = 0.6f;
+        text(r->label, mx + 20, y, mw - 160, rh, 40, 0, 0xFF000000 | col, TA_RIGHT_, 0.05f, TF_UP | (sel ? TF_GLOW : 0));
+        float rx = mx + mw - 64;
+        if (RT.sprites_ok) {
+            spr_draw(SPR_RING, rx - 32, cyy - 32, 64, 64, sel ? C_HI : C_LINE, sel ? 230 : 150, 0);
+            spr_draw(SPR_DISC, rx - 24, cyy - 26, 48, 52, sel ? 0x2FA6B8 : 0x15525C, sel ? 160 : 90, 0);
+        } else {
+            ring_ellipse(rx, cyy, 30, 30, 2.0f, sel ? C_HI : C_LINE, sel ? 230 : 150);
+            disc(rx, cyy, 22, sel ? 0x2FA6B8 : 0x15525C, sel ? 150 : 90);
+        }
+        disc(rx, cyy, 5.5f, sel ? 0xE0F4F8 : 0x8FB8BE, 230);
+        if (g_hit_n < L1_ROWS) g_hit[g_hit_n].x = (int)mx, g_hit[g_hit_n].y = (int)y, g_hit[g_hit_n].w = (int)mw, g_hit[g_hit_n].h = (int)rh, g_hit_n++;
+    }
+    /* the episode card */
+    const float cx0 = 880, cx1 = 1780, thw = 330, thh = 186, thx = 1330 - thw / 2, thy = 214;
+    rect_px(thx - 6, thy - 6, thw + 12, thh + 12, 0xB0040E12);
+    if (v->ep_tile >= 0 && RT.thumb_ok) tile_stage(v->ep_tile, thx, thy, thw, thh);
+    else rect_px(thx, thy, thw, thh, 0xFF0B1E24);
+    if (RT.sprites_ok) spr_frame(thx - 8, thy - 8, thw + 16, thh + 16, C_HI, 235);
+    else frame_px(thx - 6, thy - 6, thw + 12, thh + 12, 1.6f, 0xFF000000 | C_LINE);
+    g_glow_strength = 0.4f;
+    text(v->eq_label, cx0, thy - 4, thx - 28 - cx0, 34, 20, 0, C_INFO | 0xFF000000, TA_RIGHT_, 0.16f, TF_UP);
+    text(v->eq_text, cx0, thy + 34, thx - 28 - cx0, 140, 26, 1, C_VAL | 0xFF000000, TA_RIGHT_, 0.03f, TF_WRAP);
+    text(v->ep_num, thx + thw + 30, thy - 4, cx1 - thx - thw - 30, 44, 34, 0, 0xFF000000 | C_HI, TA_LEFT_, 0.08f, 0);
+    text(v->ep_title, thx + thw + 30, thy + 44, cx1 - thx - thw - 30, 130, 30, 1, C_TEXT | 0xFF000000, TA_LEFT_, 0.03f, TF_WRAP);
+    hline_fade(cx0, cx1, thy + thh + 34, 1.6f, C_LINE, 150, 0.2f);
+    /* the two players: portraits at the two ends of a bent line, as in the Raid lobby */
+    const float pw = 122, ph = 140, p1x = 910, p1y = 520, p2x = cx1 - pw - 30, p2y = 556;
+    text(v->pl_who[0], p1x - 6, p1y - 54, 700, 36, 24, 1, C_TEXT | 0xFF000000, TA_LEFT_, 0.03f, 0);
+    hline_fade(p1x - 6, p1x + 640, p1y - 14, 3.0f, C_HI, 200, 0.05f);
+    text(v->pl_who[1], cx1 - 760, p2y + ph + 20, 740, 36, 24, 1, C_TEXT | 0xFF000000, TA_RIGHT_, 0.03f, 0);
+    hline_fade(cx1 - 700, cx1 + 6, p2y + ph + 12, 3.0f, C_HI, 200, 0.05f);
+    line_px(p1x + pw + 6, p1y + ph - 20, 1290, p1y + ph - 20, 2.0f, 0xB0000000 | C_LINE);
+    line_px(1290, p1y + ph - 20, 1380, p2y + 30, 2.0f, 0xB0000000 | C_LINE);
+    line_px(1380, p2y + 30, p2x - 6, p2y + 30, 2.0f, 0xB0000000 | C_LINE);
+    for (int k = 0; k < 2; k++) {
+        float px = k ? p2x : p1x, py = k ? p2y : p1y;
+        rect_px(px - 4, py - 4, pw + 8, ph + 8, 0xC0040E12);
+        if (v->pl_tile[k] >= 0 && RT.thumb_ok) tile_face(v->pl_tile[k], px, py, pw, ph);
+        else rect_px(px, py, pw, ph, 0xFF0B1E24);
+        if (RT.sprites_ok) spr_frame(px - 6, py - 6, pw + 12, ph + 12, k ? 0x74B2E4 : 0x7FDCE8, 235);
+        else frame_px(px - 4, py - 4, pw + 8, ph + 8, 1.6f, 0xFF000000 | C_LINE);
+    }
+    g_glow_strength = 0.4f;
+    text(v->pl_name[0], p1x + pw + 26, p1y + 6, 620, 50, 32, 0, 0xFF000000 | 0x7FDCE8, TA_LEFT_, 0.03f, 0);
+    text(v->pl_name[1], p2x + pw - 620, p2y - 58, 620, 50, 32, 0, 0xFF000000 | 0x74B2E4, TA_RIGHT_, 0.03f, 0);
+    /* status (what the choice does or why it is blocked), the row's help and the legend */
+    ornament_line(808, 160, 1760, 960);
+    text(v->status, 360, 828, 1200, 62, 28, 1, 0xFF000000 | status_rgb(v->status_kind), TA_CENTER_, 0.02f, TF_WRAP);
+    text(v->hint, 110, 930, 1700, 40, 25, 1, 0xFF000000 | C_INFO, TA_CENTER_, 0.02f, 0);
+    draw_legend_camp(v, 1022);
+    if (sc->cursor_on) {
+        float cx = (float)sc->cursor_x, cy = (float)sc->cursor_y;
+        rect_px(cx - 1, cy - 12, 3, 25, 0xFFFFFFFF), rect_px(cx - 12, cy - 1, 25, 3, 0xFFFFFFFF);
+        rect_px(cx, cy - 11, 1, 23, 0xFF2AA9BC), rect_px(cx - 11, cy, 23, 1, 0xFF2AA9BC);
+    }
+}
+
 static void draw_lobby(const ov_scene *sc)
 {
     const l1_view *v = &sc->v;
+    if (v->camp) {
+        draw_campaign(sc);
+        return;
+    }
     draw_arc(112, 70);
     g_glow_strength = 0.5f;
     text(v->title, 360, 56, 1200, 92, 58, 0, 0xFF000000 | C_HI, TA_CENTER_, 0.12f, TF_UP | TF_GLOW);

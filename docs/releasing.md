@@ -191,6 +191,7 @@ GitHub never reports a pre-release as "latest", so a pre-release is never instal
 | Fix release | `0.3.3` (tag `v0.3.3`, NOT a pre-release, Latest once published) | PREPARED 2026-12-06, NOT published (needs the owner's word); branch `rel033` (from `rel032`): the story's equip of the Genesis no longer starts the second human's split exchange (`scan1.h` `sc_cur_sample`, `scan1.c` `cur_pass` / `unit_in_genesis_s`: Episode 1-3, issue #3); `R1_VERSION` in `native/r1.h` is `0.3.3` |
 | Feature release | `0.3.4` (tag `v0.3.4`, NOT a pre-release, Latest once published) | PREPARED 2026-12-11, NOT published (needs the owner's word); branch `rel034` (from `rel033`): the Campaign page's "Episode Select" row and screen (`native/episel1.h` model, `menu.c` glue, `lobby1_text.c` texts, `warp.c` episode record override `warp_episode_arm`); `R1_VERSION` in `native/r1.h` is `0.3.4` |
 | Fix + feature release | `0.3.5` (tag `v0.3.5`, NOT a pre-release, Latest once published) | PUBLISHED 2026-12-13 (v0.3.5, Latest; public commit 9a609ec; zip sha256 85c4e964..., setup 98e6e1e8..., Steam DLL 268bfc05...); branch `rel035` (from `rel034`): the roller shutter uOMShutterBill joins the two-person door list (`interact1.h` `ia_is_door2p_vt`, port entry), Episode Select change places (`episel1.h`, `menu.c` `eps_commit_role`) |
+| Fix + feature release | `0.3.6` (tag `v0.3.6`, NOT a pre-release, Latest once published) | PREPARED 2026-12-21, NOT published (needs the owner's word); branch `rel036` (from `rel035`): the 3-1 list-assert crash (`elist1.h`, `capture.c` `el_clear_unit` / `hook_eli`), the Campaign Lobby (`episel1.h`, `overlay.c` `draw_campaign`, `menu.c` `eps_back_try`), the lab-only soft-correction glide (`puppet1.c` `p1_glide_step`, off by default); `R1_VERSION` is `0.3.6` |
 
 Rules: never publish a full release with a version below `0.1.0`; never mark `v0.1.0` or higher as a pre-release while it should reach players; no "RC" wording anywhere (title,
 notes, tag message, README). Both players need the same package: the network hello carries the mod version (`R1_VERSION`) and refuses another one with a reason; a release that
@@ -200,6 +201,11 @@ changes a message layout also bumps `CP_PROTO_VERSION` (`native/coop_proto.h`).
 
 - **Number:** `0.3.5`: branch `rel035` of the lab (worktree `work\wt-rel035`, never pushed) from `rel034` d8f50f0. `R1_VERSION` is `0.3.5`; `CP_PROTO_VERSION` stays 4 (no new message). New game address: the vtable `0x01037BA0` of `uOMShutterBill` (`port/b2019-0223.json`: `0x1037BA0` -> `0x103BFF0`).
 - **Package and checks:** see `lab\publish-0.3.5-checklist.md`.
+
+## 0.3.6 (fix + feature release; prepared 2026-12-21, not published)
+
+- **Number:** `0.3.6`: branch `rel036` of the lab (worktree `work\wt-rel036`, never pushed) from `rel035` 5cfbb64. `R1_VERSION` is `0.3.6`; `CP_PROTO_VERSION` is **5** (0.3.5 was 4): the PAD relay moved to ENet channel 2 and the WORLD relay to channel 3 (issue #5 claim 5), `CP_PROTO_MIN` 5, both players must update. Port table (`port/b2019-0223.json`): the list insert / erase (`0x6A70D0` -> `0x6A7F60`, `0x8AF920` -> `0x8BE600`), the list vtables (`0x100EBC8` -> `0x1069E3C`, `0xFEAC00` -> `0xFEEC00`) and the menu.c byte array line.
+- **Package and checks:** see `lab\publish-0.3.6-checklist.md`.
 
 ## 0.3.4 (feature release; prepared 2026-12-11, not published)
 

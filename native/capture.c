@@ -25,6 +25,7 @@
 #include "kbskip1.h"
 #include "aimgate1.h"
 #include "interact1.h"
+#include "elist1.h"
 
 #define TC __attribute__((thiscall))
 #define FC __attribute__((fastcall))
@@ -269,12 +270,72 @@ static capu_t *cap_take(unsigned unit, int role)
     return NULL;
 }
 
+/* ---- rel036: the game's per-unit list of nearby enemies (elist1.h) ----
+ * The list of a unit is emptied by the engine only while the unit is kind 1; the mod gives a unit back as kind 2 (Hunk parked, the partner switched off for Hunk, the capture released) and
+ * a full list stayed linked for ever: the next human that found the same enemy asserted `value->prev == 0` (list.h 0x2B3, the tester's 3-1 crash). The list is emptied by the engine's own
+ * erase before the kind goes back; an insert of a node that is still linked (any other way into the same state) is skipped instead of asserted. `cap elist 0|1` and REV1_LAB_NOELIST=1
+ * put the stock behaviour back (lab A/B). */
+#define EL_FN_INSERT 0x6A70D0u   /* thiscall(list; pos, value) ret 8 */
+#define EL_FN_ERASE 0x8AF920u    /* stdcall(&end_out, first, last): unlinks [first, last), zeroes the links, calls the node's vtable slot 1 */
+static hk_t hk_eli;
+static void (FC *orig_eli)(unsigned, unsigned, unsigned, unsigned);
+static volatile int el_on = 1;
+static volatile LONG el_skipped, el_cleared, el_cleared_nodes, el_refused;
+static unsigned el_last_skip_value, el_last_skip_holder;
+static int el_rd(void *ctx, uint32_t a, uint32_t *out) { (void)ctx; return r1_safe_read((const void *)(uintptr_t)a, out, 4); }
+
+/* empties the list of the unit through the engine's erase; the structure is checked first (a list that is not what it must be is left alone); returns the number of nodes taken out */
+static int el_clear_unit(unsigned unit, const char *why)
+{
+    static const unsigned char b_erase[] = {0x8B, 0x4C, 0x24, 0x08, 0x8B, 0x54, 0x24, 0x0C, 0x3B, 0xCA};
+    unsigned char cur[sizeof b_erase];
+    el1_mem m = {el_rd, NULL};
+    int n;
+    if (!el_on)
+        return 0;
+    n = el1_count(&m, unit);
+    if (n <= 0)
+        return 0;
+    if (!r1_safe_read((const void *)(uintptr_t)EL_FN_ERASE, cur, sizeof cur) || memcmp(cur, b_erase, sizeof cur)) {
+        el_refused++;
+        r1_log("elist: the list erase at %08x differs from the supported build: the %d node(s) of unit %08x stay linked (%s)", EL_FN_ERASE, n, unit, why);
+        return 0;
+    }
+    {
+        unsigned out = 0;
+        ((void (__stdcall *)(unsigned *, unsigned, unsigned))(uintptr_t)EL_FN_ERASE)(&out, rd32(unit + EL1_BEGIN), rd32(unit + EL1_END));
+    }
+    el_cleared++, el_cleared_nodes += n;
+    r1_log("elist: the list of unit %08x (slot field %u, kind %u) is emptied before it is given back (%s): %d node(s) taken out, %d left", unit, rd32(unit + 0xE2Cu), rd32(unit + 0xE30u), why, n,
+           el1_count(&m, unit));
+    return n;
+}
+
+static void FC hook_eli(unsigned list, unsigned edx, unsigned pos, unsigned value)
+{
+    if (el_on && value >= 0x10000u && el1_would_assert(rd32(value + 4), rd32(value + 8))) {
+        el1_mem m = {el_rd, NULL};
+        unsigned holder = el1_holder(&m, value), me = list - EL1_LIST;
+        LONG k = InterlockedIncrement(&el_skipped);
+        el_last_skip_value = value, el_last_skip_holder = holder;
+        if (k <= 20)
+            r1_log("elist: INSERT SKIPPED (the engine would assert value->prev == 0): node %08x (enemy %08x) is still linked in the list of unit %08x (slot field %u, kind %u, flags %08x); the unit that "
+                   "inserts is %08x (slot field %u, kind %u, flags %08x)",
+                   value, rd32(value + 0x10), holder, holder ? rd32(holder + 0xE2Cu) : 0u, holder ? rd32(holder + 0xE30u) : 0u, holder ? rd32(holder + 0xC) : 0u, me, rd32(me + 0xE2Cu), rd32(me + 0xE30u),
+                   rd32(me + 0xC));
+        return;
+    }
+    orig_eli(list, edx, pos, value);
+}
+
 static void cap_release(capu_t *c)
 {
     if (!c->active)
         return;
     if (c->flip && is_player_class(c->unit) && ctl_obj_of(c->unit) == c->ctl_obj) {
         wr32(c->ctl_obj + 0x34, (unsigned)c->saved_ctl);
+        if (c->saved_kind != 1 && rd32(c->unit + 0xE30) == 1u)
+            el_clear_unit(c->unit, "capture released");   /* rel036: the engine empties the list of a kind 1 unit only */
         wr32(c->unit + 0xE30, (unsigned)c->saved_kind);
         if (c->think_obj && rd32(c->unit + 0xFA4) == c->think_obj)
             wr32(c->think_obj + 0x34, (unsigned)c->saved_tmode);
@@ -975,7 +1036,7 @@ unsigned capture_wbox_p2(void)
     int mb_open = mb > 0x10000u && (rd32(mb + 0x148u) & 1u) != 0u;
     DWORD wt = ia_wbox_t;
     if (st == 1u || st == 2u || req == 1u || req == 2u || mb_open ||
-        (wt && (DWORD)(GetTickCount() - wt) < 600u))
+        (wt && (int32_t)(GetTickCount() - wt) < 600))
         return u;
     ia_wbox_p2 = 0;
     ia_wbox_t = 0;
@@ -1685,7 +1746,7 @@ static void ubind_pass(void)
         }
         if (!ub_tab[k].free_since)
             ub_tab[k].free_since = now | 1u;
-        if ((DWORD)(now - ub_tab[k].free_since) < 2000u)
+        if (ck_age_ms(now, ub_tab[k].free_since) < 2000u)
             continue;
         unsigned u = ub_tab[k].unit, c = ub_tab[k].cmd;
         if (is_player_class(u) && rd32(u + 0x12A8u) == c && rd32(c) == 0xFEBBA8u && rd32(c + 0x34u) == ub_tab[k].ptr) {
@@ -1876,7 +1937,7 @@ static void ia_door2p_assist(unsigned sa)
         r1_safe_read((void *)(u + 0xFF1u), &w1, 1);
         for (int j = 0; j < 2; j++) {
             int waiting = j == 0 ? w0 != 0 : w1 != 0, other_waiting = j == 0 ? w1 != 0 : w0 != 0;
-            int pend = d2p_pend_door[j] == u && d2p_pend_t[j] && (DWORD)(now - d2p_pend_t[j]) < 2500u;
+            int pend = d2p_pend_door[j] == u && d2p_pend_t[j] && (int32_t)(now - d2p_pend_t[j]) < 2500;
             if (ph >= 2u && ph <= 4u && !waiting && other_waiting && near_[j] && (edge[j] || pend)) {
                 if (d2p_join(u, st, j, hu[j]))
                     d2p_pend_door[j] = 0, d2p_pend_t[j] = 0;
@@ -2403,7 +2464,7 @@ static void hold_pass(int i, capu_t *c, DWORD now)
         return;
     }
     if (!hold_since[i]) hold_since[i] = now | 1;
-    if (!ck_hold_release(hold_on, story, play, idx, now - hold_since[i], hold_req_t[i] ? now - hold_req_t[i] : 100000u) || !hold_req_check())
+    if (!ck_hold_release(hold_on, story, play, idx, ck_age_ms(now, hold_since[i]), hold_req_t[i] ? ck_age_ms(now, hold_req_t[i]) : 100000u) || !hold_req_check())
         return;
     hold_req_t[i] = now | 1;
     if ((rd32(mgr + 0x2D) & 0xFFu) == 1) {
@@ -2436,7 +2497,7 @@ static void lock_pass(int i, capu_t *c, DWORD now)
         lock_since[i] = 0;
     else if (!lock_since[i])
         lock_since[i] = now | 1;
-    if (!ck_unlock_wanted(unlock_on, e, rd32(c->unit + 0xE2C), capture_own_effective(), rd32(c->unit + 0xE30), split_is_active() && !blocked && !capture_wbox_p2() && !ia_wbox_event_active(c), unlock_t[i] ? now - unlock_t[i] : 100000u, lock_since[i] ? now - lock_since[i] : 0u))
+    if (!ck_unlock_wanted(unlock_on, e, rd32(c->unit + 0xE2C), capture_own_effective(), rd32(c->unit + 0xE30), split_is_active() && !blocked && !capture_wbox_p2() && !ia_wbox_event_active(c), unlock_t[i] ? now - unlock_t[i] : 100000u, lock_since[i] ? ck_age_ms(now, lock_since[i]) : 0u))   /* rel036: signed: lock_since = now | 1 is up to 1 ms ahead of now, the unsigned age then wrapped to 4 billion and the 3 s grace never held on an even tick (issue #4: help-up stalls half of the time) */
         return;
     unlock_t[i] = now | 1;
     if (unlock_ok < 0) {
@@ -2603,6 +2664,16 @@ static int hooks_install(void)
         else
             r1_log("capture: the lift hook is NOT installed (bytes differ): two humans in the 3-1 lift stay two players");
     }
+    {   /* rel036, optional: an insert of a node that is still linked is skipped instead of killing the game (elist1.h) */
+        static const unsigned char b_eli[] = {0x56, 0x8B, 0x74, 0x24, 0x0C};   /* push esi; mov esi, [esp+0xC]: whole instructions */
+        const char *v = getenv("REV1_LAB_NOELIST");
+        if (v && v[0] == '1')
+            el_on = 0, r1_log("elist: switched off by REV1_LAB_NOELIST=1 (stock behaviour, lab A/B)");
+        if (hook_install(&hk_eli, EL_FN_INSERT, b_eli, 5, (void *)hook_eli))
+            orig_eli = (void (FC *)(unsigned, unsigned, unsigned, unsigned))hk_eli.tramp;
+        else
+            r1_log("capture: the enemy-list insert hook is NOT installed (bytes differ): a node that is still linked stays an engine assertion");
+    }
     {   /* fix026i, optional: the story zones answer for both local humans (class bit aliasing) */
         static const unsigned char b_zone[] = {0x83, 0xEC, 0x08, 0xA1, 0x14, 0x91, 0x16, 0x01};
         static const unsigned char b_hcc[] = {0x51, 0xA1, 0x14, 0x91, 0x16, 0x01, 0x53, 0x8B, 0xD9};
@@ -2670,6 +2741,7 @@ static void hooks_remove(void)
     hook_remove(&hk_zone);
     hook_remove(&hk_hcc);
     hook_remove(&hk_elev);
+    hook_remove(&hk_eli);
     hook_remove(&hk_arr);
     if (drw_on) {   /* the sprite vtables back */
         DWORD old;
@@ -3408,6 +3480,17 @@ void capture_cmd(const char *arg, char *out, int size)
         snprintf(out, size, "kbx %s: kbpad exchange routing %s now, hook passes with it %ld | after the keyboard fill: slot0 held %u (last %08x) analog %u (last %d,%d), slot1 held %u (last %08x) analog %u (last %d,%d), mouse delta frames %u, cur %u mode %u, mode fix %d (kept the keyboard mode %ld times)",
                  kbx_on ? "on" : "OFF (stock)", kbx_req ? "ACTIVE" : "idle", (long)kbx_n, kbxd_held[0], kbxd_last_held[0], kbxd_analog[0], kbxd_last_rx[0], kbxd_last_ry[0], kbxd_held[1], kbxd_last_held[1], kbxd_analog[1],
                  kbxd_last_rx[1], kbxd_last_ry[1], kbxd_mouse, kbxd_cur, kbxd_mode, (int)kbx_scheme_fix, (long)kbxd_modefix);
+    } else if (!strcmp(sub, "elist")) {   /* elist [0|1]: rel036, the enemy-list guard (elist1.h): on = lists emptied before a unit is given back + a linked insert skipped; 0 = stock (lab A/B); the status lists the humans' lists */
+        el1_mem m = {el_rd, NULL};
+        size_t o;
+        if (a[0]) el_on = atoi(a) != 0;
+        o = (size_t)snprintf(out, size, "elist %s: lists emptied %ld (%ld nodes, refused %ld), inserts skipped %ld (last node %08x held by unit %08x) | hook %s |", el_on ? "on" : "OFF (stock)", (long)el_cleared, (long)el_cleared_nodes,
+                             (long)el_refused, (long)el_skipped, el_last_skip_value, el_last_skip_holder, hk_eli.on ? "installed" : "NOT installed");
+        for (unsigned sl = 0; sl < 4 && o + 100 < (size_t)size; sl++) {
+            unsigned u = unit_by_slot(sl);
+            if (u > 0x10000u)
+                o += (size_t)snprintf(out + o, size - o, " slot %u unit %08x kind %u list %d;", sl, u, rd32(u + 0xE30u), el1_count(&m, u));
+        }
     } else if (!strcmp(sub, "freeammo")) {   /* freeammo 0|1: rel027t B10, the human on a real pad does not keep the story's free-ammo flag (unit+0xF44 bit 5); 0 = stock (lab A/B) */
         if (a[0]) freeammo_fix = atoi(a) != 0;
         snprintf(out, size, "freeammo fix %s: flag cleared %ld times", freeammo_fix ? "on" : "OFF (stock)", (long)freeammo_n);

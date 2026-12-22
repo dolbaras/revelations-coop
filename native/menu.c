@@ -365,6 +365,14 @@ static int g_eps_route;              /* the label id of the stock row to press o
 static unsigned g_eps_route_until;
 static unsigned g_eps_main_since;    /* the main page has been seen idle since (while armed) */
 static unsigned g_eps_opens, g_eps_starts, g_eps_routes, g_eps_disarms;
+/* rel036: the Campaign Lobby's two ways out and back: the stock Select Outfit page and the Co-Op Play page. The screen closes, the other page opens, and when it is closed the lobby opens
+ * again with the same choices (saved in g_eps_saved) as soon as the Campaign page waits for input. */
+enum { EB_NONE = 0, EB_REOPEN, EB_OUT_AWAY, EB_COOP_WAIT, EB_COOP_OPEN };
+static eps_t g_eps_saved;
+static int g_eps_back;
+static unsigned g_eps_back_since;
+static unsigned g_eps_backs;
+static unsigned g_eps_away;   /* the last moment the outfit page was seen up (0 = not yet) */
 
 static unsigned eps_page_avail(unsigned s)
 {
@@ -374,6 +382,7 @@ static unsigned eps_page_avail(unsigned s)
         unsigned id = rd32(s + 0x41C + 4 * (unsigned)i);
         for (int q = 0; q < EPS_EQ_N; q++)
             if ((int)id == eps_row_label(q)) m |= 1u << q;
+        if (id == CAMP_LABEL_OUTFIT) m |= EPS_AV_OUTFIT;   /* rel036: the Select Outfit row of the page */
     }
     return m;
 }
@@ -413,6 +422,13 @@ static void open_eps(unsigned page)
     eps_open(&g_eps, lang, eps_page_avail(page), net_guest() ? EPS_BLOCK_GUEST : coop_is_on() ? EPS_BLOCK_NONE : EPS_BLOCK_COOP, g_eps_ep, g_eps_eq, pads);
     eps_set_role(&g_eps, g_set.role, net1_session_active() || net_guest());   /* rel035: Change Places: the lobby's role setting, final once a network session runs */
     l1_input_reset(&g_in);
+    if (g_eps_back == EB_REOPEN) {   /* rel036: back from the outfit / Co-Op Play page: the same choices as before */
+        g_eps.ep = g_eps_saved.ep;
+        if (g_eps.avail & (1u << g_eps_saved.eq)) g_eps.eq = g_eps_saved.eq;
+        g_eps.sel = g_eps_saved.sel;
+        g_eps_backs++;
+        g_eps_back = EB_NONE;
+    }
     g_eps_page = page;
     g_opened_ms = GetTickCount();
     g_eps_open = 1;
@@ -442,6 +458,82 @@ static void close_eps(const char *why)
     g_open = 0;
     publish(NULL);
     r1_log("menu: Episode Select closed (%s)", why);
+}
+/* rel036: Select Outfit: the stock row is pressed once the screen is closed (the same route as the start rows); the lobby comes back when the stock page is closed */
+static void eps_goto_outfit(void)
+{
+    {
+        l1_raw raw;
+        int pads;
+        read_raw(&raw, &pads, 1);
+        g_eps_pad = ((raw.pad_buttons[0] | raw.pad_buttons[1]) & XINPUT_GAMEPAD_A) != 0;
+    }
+    g_eps_saved = g_eps;
+    g_eps_route = CAMP_LABEL_OUTFIT;
+    g_eps_route_until = (GetTickCount() + 6000u) | 1u;
+    g_eps_back = EB_OUT_AWAY;
+    g_eps_away = 0;
+    g_eps_back_since = GetTickCount() | 1u;
+    r1_log("menu: Campaign Lobby: Select Outfit: the stock row (label %02x) is pressed next, the lobby comes back afterwards", g_eps_route);
+    close_eps("outfit");
+}
+/* rel036: Co-Op Play: the settings page opens once the screen is closed; the lobby comes back when it is closed */
+static void eps_goto_coop(void)
+{
+    g_eps_saved = g_eps;
+    g_eps_back = EB_COOP_WAIT;
+    g_eps_back_since = GetTickCount() | 1u;
+    r1_log("menu: Campaign Lobby: Co-Op Play page next, the lobby comes back afterwards");
+    close_eps("co-op page");
+}
+/* once per frame: the other page is open / gone */
+static void eps_back_try(unsigned now, int idle)
+{
+    if (g_eps_back == EB_NONE) return;
+    unsigned s = g_row_page ? g_row_page : g_gm_this;   /* the page that has our rows (g_gm_this is the LAST page updated: the stock outfit page stays updated after it is closed, live 2026-12-21) */
+    int camp_idle = s && (camp_page(s) || row_here(s)) && (int)rd32(s + GM_STATE) == g_idle_state;   /* (a page with our native rows is no longer a plain stock Campaign page: row_here) */
+    if (g_eps_back == EB_OUT_AWAY) {
+        if (g_eps_route) {   /* the press has not happened yet */
+            if ((int)(now - g_eps_back_since) > 15000) g_eps_back = EB_NONE;
+            return;
+        }
+        /* the stock page is up while another page object waits for input (the Campaign page itself stays in its idle state under a sub page) or the Campaign page is not idle / rebuilt */
+        unsigned away_seen = g_eps_away;
+        int other = g_gm_this && g_gm_this != s, other_idle = other && g_gm_state == g_idle_state;
+        if (!camp_idle || other_idle) away_seen = g_eps_away = now | 1u;
+        if (away_seen && !other_idle && camp_idle && !g_open && !g_closing && (int)(now - away_seen) > 700) {
+            g_eps_away = 0;
+            g_eps_back = EB_REOPEN;
+            g_eps_back_since = now | 1u;
+        } else if ((int)(now - g_eps_back_since) > 40000 && !away_seen) {   /* the stock page never opened */
+            r1_log("menu: Campaign Lobby: the outfit page did not open: the lobby comes back");
+            g_eps_back = EB_REOPEN;
+            g_eps_back_since = now | 1u;
+        }
+        return;
+    }
+    if (g_eps_back == EB_COOP_WAIT) {
+        if (!g_open && !g_closing && idle) {
+            open_lobby();
+            g_eps_back = EB_COOP_OPEN;
+        } else if ((int)(now - g_eps_back_since) > 15000) g_eps_back = EB_NONE;
+        return;
+    }
+    if (g_eps_back == EB_COOP_OPEN) {
+        if (!g_open && !g_closing) {   /* the page was closed (close_lobby) */
+            g_eps_back = EB_REOPEN;
+            g_eps_back_since = now | 1u;
+        }
+        return;
+    }
+    if (g_eps_back == EB_REOPEN) {   /* the Campaign page waits for input again */
+        if (g_open || g_closing) return;
+        if (camp_idle) open_eps(s);
+        else if ((int)(now - g_eps_back_since) > 20000) {
+            r1_log("menu: Campaign Lobby: the Campaign page did not come back in time: the lobby stays closed");
+            g_eps_back = EB_NONE;
+        }
+    }
 }
 static void eps_start(void)
 {
@@ -1039,7 +1131,7 @@ static void friends_refresh(const l1_settings *s)
 {
     unsigned now = GetTickCount();
     if (!s || s->net_mode != L1N_JOIN || !s->way) { g_fr_n = 0; return; }
-    if (g_fr_at && now - g_fr_at < 1000) return;
+    if (g_fr_at && (int)(now - g_fr_at) < 1000) return;
     g_fr_at = now | 1;
     uint64_t ids[L1_FRIENDS];
     int n = cst_friends_in_game(ids, g_fr_name, L1_FRIENDS);
@@ -1441,7 +1533,7 @@ static void menu_frame(void)
     }
     if (g_autoopen_wait && !g_open) {
         if (idle) want_open = 1, g_autoopen_wait = 0;
-        else if (now - g_autoopen_wait > 30000) g_autoopen_wait = 0;   /* not at the title within 30 s (in a level, a menu of its own): the link runs on, the screen stays shut */
+        else if ((int)(now - g_autoopen_wait) > 30000) g_autoopen_wait = 0;   /* not at the title within 30 s (in a level, a menu of its own): the link runs on, the screen stays shut */
     } else if (g_open)
         g_autoopen_wait = 0;
     if (g_closing) {   /* wait until nothing is held (3 quiet polls) or 1.5 s, then give the menu back */
@@ -1463,6 +1555,8 @@ static void menu_frame(void)
             int rq = eps_take_request(&g_eps);
             if (rq == EPS_REQ_CLOSE) close_eps("closed by the player");
             else if (rq == EPS_REQ_START) eps_start();
+            else if (rq == EPS_REQ_OUTFIT) eps_goto_outfit();
+            else if (rq == EPS_REQ_COOP) eps_goto_coop();
         }
     } else if (g_open) {
         if (!g_pg && !seen && now - g_gm_tick > 1500 && now - g_opened_ms > 1500) {   /* the title menu is gone (a test opened the lobby elsewhere is left alone for a while) */
@@ -1510,6 +1604,7 @@ static void menu_frame(void)
     l1_strip_in strip;
     session_watch(idle, &strip);
     eps_watch(now, idle);   /* rel034: when the armed episode is not wanted any more */
+    eps_back_try(now, idle);   /* rel036: the Campaign Lobby after the outfit page / the Co-Op Play page */
     if (net1_session_active() && g_applied_armed == 1) {   /* a network game never runs the local split as well (an old armed=1, a console start) */
         r1_log("menu: a network session runs while the split screen was armed: the split is switched off");
         menu_apply("network session");
@@ -1986,9 +2081,9 @@ void menu_cmd(const char *arg, char *out, int size)
                  in.silent_age_ms, in.wait_s, g_stop_by_title);
     } else if (!strcmp(sub, "eps")) {   /* rel034 (lab): the Episode Select state */
         if (!strncmp(rest, "direct", 6)) g_route_mode = 1; else if (!strncmp(rest, "key", 3)) g_route_mode = 0;
-        snprintf(out, (size_t)size, "Episode Select: row %s (index %d), screen %s (sel %d ep %d eq %d block %d avail %x), armed episode %d equipment %d, warp id %08x (%u swaps), pending press %02x, opens %u starts %u presses %u disarms %u, coop %d guest %d",
+        snprintf(out, (size_t)size, "Episode Select: row %s (index %d), screen %s (sel %d ep %d eq %d block %d avail %x), armed episode %d equipment %d, warp id %08x (%u swaps), pending press %02x, opens %u starts %u presses %u disarms %u, coop %d guest %d, role %d changed %d lock %d, back %d (%u reopened)",
                  g_row2_enabled ? (g_row2_index >= 0 ? "added" : "not on this page") : "OFF", g_row2_index, g_eps_open ? "OPEN" : "closed", g_eps.sel, g_eps.ep, g_eps.eq, g_eps.block, g_eps.avail, g_eps_ep, g_eps_eq,
-                 warp_episode_id(), warp_episode_swaps(), g_eps_route, g_eps_opens, g_eps_starts, g_eps_routes, g_eps_disarms, coop_is_on(), net_guest());
+                 warp_episode_id(), warp_episode_swaps(), g_eps_route, g_eps_opens, g_eps_starts, g_eps_routes, g_eps_disarms, coop_is_on(), net_guest(), g_eps.role, g_eps.role_changed, g_eps.role_lock, g_eps_back, g_eps_backs);
     } else if (!strcmp(sub, "lang")) {
         int l = l1_lang_from_code(rest);
         if (l < 0) {

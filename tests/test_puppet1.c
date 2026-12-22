@@ -552,6 +552,61 @@ static void test_correction(void)
         if (a == P1_C_TP) { tped = 1; CHECK(res.reason == P1_R_SOFT_TIMEOUT); break; }
     }
     CHECK(tped && soft >= 20 && soft <= 35 && u.tps == 1 && u.pos[0] == 190);
+    /* rel036: the glide step is time based, exponential, capped, never past the target */
+    {
+        p1_corr_cfg g;
+        p1_corr_defaults(&g);
+        CHECK(g.glide == 0);   /* off by default (not proven live) */
+        CHECK(p1_glide_step(0.0f, 16, &g) == 0.0f && p1_glide_step(100.0f, 0, &g) == 0.0f);
+        float a = p1_glide_step(100.0f, 16, &g), b = p1_glide_step(100.0f, 32, &g);
+        CHECK(a > 3.0f && a < 6.0f && b > a * 1.8f && b < a * 2.1f);   /* ~ 100 * (1 - exp(-16 / 350)) = 4.5: two passes of 16 ms ~ one of 32 ms */
+        CHECK(p1_glide_step(100.0f, 100, &g) <= 32.1f);   /* the cap 320 u/s * 0.1 s */
+        CHECK(p1_glide_step(100.0f, 5000, &g) == p1_glide_step(100.0f, 100, &g));   /* a stall is one 100 ms step */
+        CHECK(p1_glide_step(1.0f, 100, &g) <= 1.0f);
+        /* a 190 unit error shrinks below 20 within ~1.2 s of 16 ms passes and never overshoots */
+        float err = 90.0f;
+        int ms = 0;
+        while (err > 20.0f && ms < 3000) err -= p1_glide_step(err, 16, &g), ms += 16;
+        CHECK(err > 0.0f && ms < 1500);
+        /* time based: the same error needs about the same time with 8 ms passes */
+        float e2 = 90.0f;
+        int ms2 = 0;
+        while (e2 > 20.0f && ms2 < 3000) e2 -= p1_glide_step(e2, 8, &g), ms2 += 8;
+        CHECK(abs(ms2 - ms) < 80);
+    }
+    /* rel036: the soft state holds down to half of the band while the glide is on (the glide ends close to the target); with glide 0 the old edge */
+    for (int gl = 1; gl >= 0; gl--) {
+        p1_rx r3;
+        p1_rx_init(&r3, NULL, sk);
+        Unit u3;
+        memset(&u3, 0, sizeof u3);
+        u3.exists = 1, u3.pos[0] = 100, u3.pos[1] = 5, u3.pos[2] = 100;
+        p1_unit_ops ops3 = {&u3, u_get, u_tp};
+        p1_corr_cfg c3;
+        p1_corr_defaults(&c3);
+        c3.glide = gl;   /* explicit: the default is off */
+        float t3[3] = {100 + 60, 5, 100};
+        uint32_t n3 = 5000;
+        cp_pad q;
+        memset(&q, 0, sizeof q);
+        q.count = 1, q.seq = 1, q.epoch = 1;
+        p1_rx_packet(&r3, n3, &q, 1);
+        p1_rx_tick(&r3, n3, 1, 0);
+        p1_rx_state(&r3, n3, 1, t3, 0, 0, n3, 1);
+        r3.need_tp = 0;
+        CHECK(p1_correct(&r3, n3, &c3, &ops3, &res) == P1_C_SOFT);   /* 60 >= soft 40 */
+        n3 += 50;
+        u3.pos[0] = 130;   /* the glide brought it to a 30 unit error: inside the lower half of the band */
+        p1_rx_state(&r3, n3, 1, t3, 0, 0, n3, 1);
+        p1_rx_tick(&r3, n3, 1, 0);
+        int a3 = p1_correct(&r3, n3, &c3, &ops3, &res);
+        CHECK(gl ? a3 == P1_C_SOFT : a3 == P1_C_NONE);
+        n3 += 50;
+        u3.pos[0] = 145;   /* 15: below half of the band: done in both modes */
+        p1_rx_state(&r3, n3, 1, t3, 0, 0, n3, 1);
+        p1_rx_tick(&r3, n3, 1, 0);
+        CHECK(p1_correct(&r3, n3, &c3, &ops3, &res) == P1_C_NONE && !r3.soft_on);
+    }
     /* hard error: teleport; the rate limit holds a second one back; a jump overrides after 250 ms */
     tgt[0] = 190 + 250;
     now += 1000;

@@ -872,7 +872,7 @@ static unsigned n_xg_guard;
 static int xg_guard_n[2];
 static void xg_guard(unsigned mgr0, unsigned mgr1)
 {
-    if (!xg_end_t || GetTickCount() - xg_end_t > 4000u || mx.on)
+    if (!xg_end_t || (int32_t)(GetTickCount() - xg_end_t) > 4000 || mx.on)
         return;
     unsigned ms[2] = {mgr0, mgr1};
     for (int k = 0; k < 2; k++) {
@@ -902,7 +902,7 @@ static void xg_watch(unsigned mgr0, unsigned mgr1)
     static int last[2] = {-1, -1}, nl;
     static DWORD t_prev;
     DWORD now = GetTickCount();
-    if (!mx.on && (!xg_end_t || now - xg_end_t > 4000u)) {
+    if (!mx.on && (!xg_end_t || (int32_t)(now - xg_end_t) > 4000)) {
         last[0] = last[1] = -1;
         return;
     }
@@ -933,6 +933,7 @@ static volatile int exam_sw = 1;
 static struct { int on, by, seen, quiet; DWORD t0; unsigned drawn[2]; } ex;
 static unsigned n_exam, n_exam_p2;
 static DWORD ex_p2_a_t;
+static inline int ex_p2_recent(DWORD now, DWORD ms) { return ex_p2_a_t && (int32_t)(now - ex_p2_a_t) < (int32_t)ms; }   /* the stamp carries bit 0 set: in the same pass it can be 1 ms ahead of now, an unsigned compare would wrap and drop the press */
 static unsigned ex_prev_btn;
 #define EM_MAX 8
 static struct { unsigned unit, old; } em_e[EM_MAX];
@@ -1009,7 +1010,7 @@ static int evcam_guard(unsigned mgr0, unsigned own_unit, unsigned other_unit)
     float dx = rdf(own_unit + 0x40) - rdf(other_unit + 0x40), dy = rdf(own_unit + 0x44) - rdf(other_unit + 0x44), dz = rdf(own_unit + 0x48) - rdf(other_unit + 0x48);
     int active_win = ev_until && (int)(ev_until - now) > 0;
     if (!active_win) {
-        int p2 = ex_p2_a_t && now - ex_p2_a_t < 4000u;
+        int p2 = ex_p2_recent(now, 4000u);
         if (!p2 || dx * dx + dy * dy + dz * dz < 200.0f * 200.0f)
             return 0;
         ev_until = (now + 40000u) | 1u;
@@ -1040,7 +1041,7 @@ static void exam_frame(unsigned mgr0, unsigned own_unit, unsigned other_unit)
         for (int k = 0; k < 2; k++)
             ex.drawn[k] = us[k] && (rd32(us[k] + 0xC) & 0x800u) ? 1u : 0u;
         n_exam++;
-        int p2 = ex_p2_a_t && now - ex_p2_a_t < 2500u;
+        int p2 = ex_p2_recent(now, 2500u);
         if (p2 && !mx.on && !suspended && capture_hooks_ready()) {
             menu_enter(5);
             if (mx.on && mx.kind == 5) {
@@ -1059,7 +1060,7 @@ static void exam_frame(unsigned mgr0, unsigned own_unit, unsigned other_unit)
     ex.quiet = pcs ? 0 : ex.quiet + 1;
     if (ex.quiet >= 10)
         exam_end("the story's camera is gone");
-    else if (now - ex.t0 > 120000u)
+    else if ((int32_t)(now - ex.t0) > 120000)   /* rel036: signed: t0 = now | 1 can be now + 1 (the unsigned age wrapped on an even tick and ended every examine at once: 3 start/over cycles in 70 ms, issue #3 screwdriver) */
         exam_end("guard: 120 s");
 }
 
@@ -1106,7 +1107,7 @@ static void doc_frame(void)
     if (open && !doc_prev) {
         n_doc++;
         DWORD now = GetTickCount();
-        int p2 = ex_p2_a_t && now - ex_p2_a_t < 2500u;
+        int p2 = ex_p2_recent(now, 2500u);
         if (p2 && !mx.on && !suspended && capture_hooks_ready()) {
             menu_enter(4);
             if (mx.on)

@@ -197,7 +197,7 @@ static void frames(int n)
 {
     for (int i = 0; i < n; i++) {
         game_frame();
-        Sleep(8);
+        Sleep(16);   /* the Windows tick (15.6 ms) was the pace the 700 ms waits of the glue were written against; an accurate Sleep(8) made the frames too fast */
     }
 }
 
@@ -616,9 +616,10 @@ int main(void)
             menu_cmd("eps", es, sizeof es);
             CHECK(strstr(es, "screen OPEN") && strstr(es, "block 1") && strstr(es, "opens 1"));
             menu_present(NULL);
-            CHECK(g_drawn.kind == OV_LOBBY && !strcmp(g_drawn.v.title, l1_text(L1T_EPS_ROW_LABEL, l1_lang_from_code("eng"))) && g_drawn.v.nrows == 5);
+            CHECK(g_drawn.kind == OV_LOBBY && !strcmp(g_drawn.v.title, l1_text(L1T_CL_TITLE, l1_lang_from_code("eng"))) && g_drawn.v.nrows == 5 && g_drawn.v.camp == 1);   /* rel036: the Campaign Lobby; the cursor waits on Ready */
+            press(VK_DOWN, 3);                                              /* wraps to the Episode Select row */
             press(VK_RIGHT, 3);                                             /* episode 1 */
-            press(VK_DOWN, 3), press(VK_DOWN, 3), press(VK_DOWN, 3);                         /* the Start row */
+            press(VK_UP, 3);                                                /* the Ready row */
             menu_cmd("eps", es, sizeof es);
             CHECK(strstr(es, "ep 1") && strstr(es, "sel 4"));
             press(VK_RETURN, 3);
@@ -640,12 +641,13 @@ int main(void)
                 frames(3);
                 menu_cmd("eps", es, sizeof es);
                 CHECK(strstr(es, "screen OPEN") && strstr(es, "block 0"));
+                press(VK_DOWN, 3);                                            /* the Episode Select row (the cursor started on Ready) */
                 press(VK_RIGHT, 3), press(VK_RIGHT, 3), press(VK_RIGHT, 3);   /* episode 3 */
                 press(VK_DOWN, 3);                                            /* equipment */
                 press(VK_RIGHT, 3);                                           /* Continue (the page has the row) */
                 menu_cmd("eps", es, sizeof es);
                 CHECK(strstr(es, "ep 3 eq 1"));
-                press(VK_DOWN, 3), press(VK_DOWN, 3);   /* Player 1 plays (Change Places), then Start */
+                press(VK_DOWN, 3), press(VK_DOWN, 3), press(VK_DOWN, 3);   /* Select Outfit, Co-Op Play, Ready */
                 unsigned ao2 = g_act_orig_calls;
                 cur = 1;
                 memcpy(pe + 0x408, &cur, 4);
@@ -691,8 +693,9 @@ int main(void)
                 g_keys[VK_RETURN] = 0;
                 CHECK(menu_test_act(pe, 0, 0, fake_act_orig) == 1);
                 frames(3);
+                press(VK_DOWN, 3);                                            /* the Episode Select row */
                 press(VK_RIGHT, 3);                                           /* episode 1 */
-                press(VK_DOWN, 3), press(VK_DOWN, 3), press(VK_DOWN, 3);                       /* the Start row */
+                press(VK_UP, 3);                                              /* the Ready row */
                 g_pad[0] = XINPUT_GAMEPAD_A;
                 frames(3);
                 g_pad[0] = 0;
@@ -700,6 +703,68 @@ int main(void)
                 menu_cmd("eps", es, sizeof es);
                 CHECK(strstr(es, "screen closed") && strstr(es, "presses 2"));
                 CHECK(g_padhold_n == 1 && g_padhold_slot == 0 && g_padhold_btn == XINPUT_GAMEPAD_A && g_inj_n == n0);
+            }
+            /* rel036: the Campaign Lobby's Switch character (the pad's Y), Select Outfit (the stock row is pressed, the lobby comes back when its page is closed) and Co-Op Play (the settings
+             * page opens, the lobby comes back when it is closed) */
+            menu_cmd("set armed=1", st, sizeof st);
+            frames(40);
+            {
+                unsigned st4 = 4, cur = 4, outf = 20, away = 7;
+                memcpy(pe + 0x41C + 4, &outf, 4);   /* the Load Game row of this page is the Select Outfit row (label 0x14) for this part */
+                memcpy(pe + 0x3FC, &st4, 4);
+                memcpy(pe + 0x408, &cur, 4);
+                g_keys[VK_RETURN] = 0;
+                CHECK(menu_test_act(pe, 0, 0, fake_act_orig) == 1);
+                frames(3);
+                menu_cmd("eps", es, sizeof es);
+                CHECK(strstr(es, "screen OPEN") && strstr(es, "changed 0") && strstr(es, "back 0 (0 reopened)"));
+                g_pad[0] = 0x8000;   /* Y */
+                frames(3);
+                g_pad[0] = 0;
+                frames(3);
+                menu_cmd("eps", es, sizeof es);
+                CHECK(strstr(es, "changed 1"));
+                g_pad[1] = 0x8000;   /* the second pad's Y switches back */
+                frames(3);
+                g_pad[1] = 0;
+                frames(3);
+                menu_cmd("eps", es, sizeof es);
+                CHECK(strstr(es, "changed 0"));
+                press(VK_DOWN, 3);                                            /* the Episode Select row (the cursor waited on Ready) */
+                press(VK_RIGHT, 3), press(VK_RIGHT, 3), press(VK_RIGHT, 3);   /* episode 3 */
+                press(VK_DOWN, 3), press(VK_DOWN, 3);                         /* equipment, Select Outfit */
+                unsigned n0 = g_inj_n;
+                press(VK_RETURN, 3);
+                frames(3);
+                menu_cmd("eps", es, sizeof es);
+                CHECK(strstr(es, "screen closed") && strstr(es, "back 2"));
+                frames(30);
+                menu_cmd("eps", es, sizeof es);
+                CHECK(g_inj_n == n0 + 1 && g_inj_dik == 0x1C && strstr(es, "pending press 00"));   /* the stock row of the outfit page got its confirm key */
+                memcpy(pe + 0x3FC, &away, 4);   /* the outfit page is open (the Campaign page is not waiting) */
+                frames(8);
+                memcpy(pe + 0x3FC, &st4, 4);    /* ... and closed again */
+                frames(60);
+                menu_cmd("eps", es, sizeof es);
+                CHECK(strstr(es, "screen OPEN") && strstr(es, "ep 4 ") && strstr(es, "sel 2") && strstr(es, "back 0 (1 reopened)"));   /* the same choices */
+                press(VK_DOWN, 3);                                            /* Co-Op Play */
+                press(VK_RETURN, 3);
+                frames(3);
+                menu_cmd("eps", es, sizeof es);
+                CHECK(strstr(es, "screen closed") && (strstr(es, "back 3") || strstr(es, "back 4")));
+                frames(40);
+                status(st, sizeof st);
+                CHECK(strstr(st, "lobby OPEN"));                              /* the settings page */
+                menu_cmd("eps", es, sizeof es);
+                CHECK(strstr(es, "back 4"));
+                menu_cmd("ev back", st, sizeof st);                           /* closed by the player */
+                frames(80);
+                menu_cmd("eps", es, sizeof es);
+                CHECK(strstr(es, "screen OPEN") && strstr(es, "ep 4 ") && strstr(es, "back 0 (2 reopened)"));
+                press(VK_ESCAPE, 3);                                          /* the screen's own Back closes it for good */
+                frames(60);
+                menu_cmd("eps", es, sizeof es);
+                CHECK(strstr(es, "screen closed") && strstr(es, "back 0"));
             }
             menu_cmd("set armed=0", st, sizeof st);
             frames(40);
