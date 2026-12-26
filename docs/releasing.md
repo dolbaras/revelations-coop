@@ -202,10 +202,12 @@ changes a message layout also bumps `CP_PROTO_VERSION` (`native/coop_proto.h`).
 - **Number:** `0.3.5`: branch `rel035` of the lab (worktree `work\wt-rel035`, never pushed) from `rel034` d8f50f0. `R1_VERSION` is `0.3.5`; `CP_PROTO_VERSION` stays 4 (no new message). New game address: the vtable `0x01037BA0` of `uOMShutterBill` (`port/b2019-0223.json`: `0x1037BA0` -> `0x103BFF0`).
 - **Package and checks:** see `lab\publish-0.3.5-checklist.md`.
 
-## 0.3.7 (network fix release; prepared 2026-12-24, NOT published)
+## 0.3.7 (network fix release; published 2026-12-26, v0.3.7, Latest)
 
-- **Content:** guest's story-lock unlock in network games; smooth position correction on by default (REV1_GLIDE=0 off); second-session input fix; room after a slow "Join game" start; Steam hint layout. Protocol 5 unchanged.
-- **Package and checks:** see `lab\publish-0.3.7-checklist.md`.
+- **What:** guest walk after the story's "wait" lock, smooth correction of the partner (on by default, `REV1_GLIDE=0` off), partner's turns with keyboard and mouse on the receiving PC, Downed / revive from the pause menu, Remove partner during a game, start kit for Episode Select New Game starts (episodes 4, 5, 7, 8, 9, 11), second-session input, repeated session-end message, slow "Join game". Protocol 5, unchanged.
+- **Assets (SHA-256):** zip `3b6df00cceae191422b4208611c057608999e60ff8822019ceadeee167c481c5`, setup `7838cb88f6e4a61bbef22bc4bb720352984b68d069e578c406cb5a3bdd9d3b1a`; DLL `a80f7bca...` (Steam), `bb8b17a4...` (older build).
+- **After publishing:** update from the real feed 0.3.6 -> 0.3.7, 6 of 6.
+- **Not verified:** see the release notes (grab, normal playthrough, real internet link, human eye on motion).
 
 ## 0.3.6 (fix + feature release; published 2026-12-22)
 
