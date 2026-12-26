@@ -609,6 +609,35 @@ static void test_transport_registered(void)
 
 static void print_log(const char *line) { printf("      | %s\n", line); }
 
+/* rel037 (live inv37b): Steam told the host of the new lobby member 28 s after the join. The joiner waited 25 s and gave up before the host had even seen him. */
+static void test_late_member_list(void)
+{
+    printf("-- the host's member list shows the joiner only after 30 s\n");
+    world();
+    Node *h = mk("Host"), *c = mk("Client");
+    mock_befriend(h->u, c->u);
+    char err[200];
+    CHECK(host(h, CST_LOBBY_FRIENDS, 2, err, sizeof err));
+    step(500);
+    uint64_t L = mock_owned_lobby(h->u);
+    mock_set_member_lag(30000);
+    CHECK(join_lobby(c, L));
+    step(29000);
+    CHECK(c->count[CS_N_LOST] == 0 && c->count[CS_N_CONNECTED] == 0);   /* still waiting */
+    step(5000);
+    CHECK(c->count[CS_N_CONNECTED] == 1 && h->count[CS_N_PEER_JOIN] == 1);
+    /* never seen at all: the joiner gives up with the reason in the end */
+    world();
+    Node *h2 = mk("Host"), *c2 = mk("Client");
+    mock_befriend(h2->u, c2->u);
+    CHECK(host(h2, CST_LOBBY_FRIENDS, 2, err, sizeof err));
+    step(500);
+    mock_set_member_lag(10 * 60000);
+    CHECK(join_lobby(c2, mock_owned_lobby(h2->u)));
+    step(70000);
+    CHECK(c2->count[CS_N_CONNECTED] == 0 && h2->count[CS_N_PEER_JOIN] == 0 && (c2->count[CS_N_LOST] || c2->count[CS_N_REFUSED]));
+}
+
 int main(void)
 {
     if (getenv("STEAM_TEST_LOG")) cn_set_log(print_log);
@@ -622,6 +651,7 @@ int main(void)
     test_policy();
     test_foreign_and_full();
     test_session_requests();
+    test_late_member_list();
     test_disconnects();
     test_stream_under_faults("clean", 0, 0, 0, 20, 0, 1.0, 0.5);
     test_stream_under_faults("loss 15%", 15, 0, 0, 40, 10, 6.0, 1.5);

@@ -121,7 +121,7 @@ void lk_load_done(lk_t *k);
 void lk_set_note_tap(lk_t *k, void (*fn)(void *user, const cs_note *n), void *user);
 
 void lk_get_info(lk_t *k, lk_info *out);
-int lk_kick(lk_t *k);                                   /* host, before the START: remove the joined player (REFUSE REMOVED); 1 = done */
+int lk_kick(lk_t *k);                                   /* host: remove the joined player (REFUSE REMOVED), in the lobby or in a running game; 1 = done */
 void lk_set_name(lk_t *k, const char *name);           /* the name the other player sees (taken at the next start of the link) */
 void lk_set_no_rejoin(lk_t *k, int on);
 cs_t *lk_session(lk_t *k);                              /* the session itself, for the state layer */

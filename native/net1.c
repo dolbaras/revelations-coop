@@ -418,6 +418,10 @@ void net1_cmd(const char *args, char *out, size_t size)
             snprintf(out, size, "hosting on port %d%s%s (tell the other player this address)", port > 0 ? port : LK_DEFAULT_PORT, own[0] ? ", this PC: " : "", own);
         } else
             snprintf(out, size, "net host failed: %s", err);
+    } else if (!strcmp(sub, "autojoin")) {   /* rel037 LAB: the path a "Join game" / invite takes (net1_run_line), over direct IP */
+        char line[112];
+        snprintf(line, sizeof line, "join %s enet", rest);
+        net1_run_line(line, out, size);
     } else if (!strcmp(sub, "join")) {
         int steam_ok = !strcmp(net1_way(), "steam") && net1_steam_target_ok(rest);   /* the Steam way: a SteamID64, lobby:<id> or pending (lm6: lobby:<id> was refused) */
         if (!steam_ok && !l1_addr_ok(rest)) { snprintf(out, size, "net join: the address must look like 192.168.0.10:%d%s", LK_DEFAULT_PORT, !strcmp(net1_way(), "steam") ? " (Steam way: a Steam ID, lobby:<id> or pending)" : ""); return; }

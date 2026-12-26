@@ -391,6 +391,19 @@ int main(void)
         CHECK(hi.started && ci.started);
         CHECK(status_eq(h, "Start the story: 'Campaign' > 'Continue' or 'New Game'. Guesty follows you automatically."));
         CHECK(status_eq(c, "Waiting for Hosty to start the story. Your game follows automatically."));
+        {   /* the host changes a rule while the game runs (the pause page's Downed / revive row): both PCs' started settings follow */
+            lk_settings st = hi.set;
+            st.flags = hi.set.flags ^ 4;
+            lk_load_done(hk), lk_load_done(ck);   /* the rules change from the game itself (the pause page), past the first load */
+            pump(hk, ck, 200);
+            lk_get_info(hk, &hi), lk_get_info(ck, &ci);
+            CHECK(hi.phase == CP_PHASE_PLAYING && ci.phase == CP_PHASE_PLAYING);
+            CHECK(lk_set_settings(hk, &st) == 1);
+            pump(hk, ck, 200);
+            lk_get_info(hk, &hi), lk_get_info(ck, &ci);
+            CHECK(hi.started && hi.set.flags == st.flags);
+            CHECK(ci.set.flags == st.flags);
+        }
         lk_stop(hk);
         {
             Want w = {c, L1NS_ERROR};
@@ -399,6 +412,70 @@ int main(void)
         lk_get_info(ck, &ci);
         CHECK(ci.ended == 1 && ci.ended_reason == L1RS_HOST_ENDED && !strcmp(ci.last_peer, "Hosty"));
         lk_stop(ck);
+        lk_free(hk), lk_free(ck);
+        l1_free(h), l1_free(c);
+    }
+
+    /* ---- 7b. 0.3.7: Remove partner while the game runs: the guest's session ends with "removed", the host plays on, the guest cannot rejoin that session,
+     * a new session of the host takes him again */
+    {
+        l1_t *h = open_lobby(L1N_HOST, "");
+        l1_t *c = open_lobby(L1N_JOIN, "sim:28414");
+        lk_config hc, cc;
+        memset(&hc, 0, sizeof hc), memset(&cc, 0, sizeof cc);
+        hc.name = "Hosty", cc.name = "Guesty", hc.no_rejoin = 1;
+        lk_t *hk = lk_new_cfg(h, "sim", 0, &hc);
+        lk_t *ck = lk_new_cfg(c, "sim", 0, &cc);
+        CHECK(lk_start(hk, L1N_HOST, "", 28414, own, sizeof own, err, sizeof err) == 1);
+        click(c, L1T_NET_START);
+        CHECK(take_and_run(c, ck, err, sizeof err) == 1);
+        {
+            l1_t *pair[2] = {h, c};
+            CHECK(wait_until(hk, ck, 3000, both_connected, pair));
+        }
+        l1_net_set_ready(h, 1), l1_net_set_ready(c, 1);
+        pump(hk, ck, 200);
+        lk_load_done(hk), lk_load_done(ck);
+        pump(hk, ck, 200);
+        lk_info hi, ci;
+        lk_get_info(hk, &hi), lk_get_info(ck, &ci);
+        CHECK(hi.started && ci.started && hi.phase == CP_PHASE_PLAYING);
+        CHECK(lk_kick(hk) == 1);
+        {
+            Want w = {c, L1NS_ERROR};
+            CHECK(wait_until(hk, ck, 3000, state_is, &w));
+        }
+        pump(hk, ck, 200);
+        lk_get_info(hk, &hi), lk_get_info(ck, &ci);
+        CHECK(ci.ended == 1 && ci.ended_reason == L1RS_REMOVED);
+        CHECK(lk_state(hk) == L1NS_WAIT && hi.phase == CP_PHASE_PLAYING && hi.peer_gone == 1 && hi.peer_gone_kind == L1RS_PARTNER_LEFT);
+        CHECK(lk_kick(hk) == 0);
+        lk_stop(ck);
+        lk_get_info(ck, &ci);
+        CHECK(ci.ended == 1);   /* the counter of the ended session does not fall back to 0 while the link is off (that announced the old end again at the next join) */
+        CHECK(lk_start(ck, L1N_JOIN, "sim:28414", 28414, own, sizeof own, err, sizeof err) == 1);
+        lk_get_info(ck, &ci);
+        CHECK(ci.ended == 1);
+        {
+            Want w = {c, L1NS_ERROR};
+            CHECK(wait_until(hk, ck, 3000, state_is, &w));
+        }
+        pump(hk, ck, 200);
+        CHECK(l1_net_reason(c) == L1RS_STARTED && lk_state(hk) == L1NS_WAIT);   /* refused: no way back into the running game */
+        lk_stop(ck), lk_stop(hk);
+        lk_get_info(hk, &hi);
+        CHECK(hi.peer_gone == 1);
+        CHECK(lk_start(hk, L1N_HOST, "", 28415, own, sizeof own, err, sizeof err) == 1);   /* "host again" */
+        lk_get_info(hk, &hi);
+        CHECK(hi.peer_gone == 1);
+        CHECK(lk_start(ck, L1N_JOIN, "sim:28415", 28415, own, sizeof own, err, sizeof err) == 1);
+        {
+            l1_t *pair[2] = {h, c};
+            CHECK(wait_until(hk, ck, 3000, both_connected, pair));
+        }
+        lk_get_info(hk, &hi);
+        CHECK(!hi.started);
+        lk_stop(hk), lk_stop(ck);
         lk_free(hk), lk_free(ck);
         l1_free(h), l1_free(c);
     }

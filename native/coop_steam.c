@@ -33,6 +33,7 @@
 #define PIPE_FAIL_MS 5000
 #define CLOSE_LINGER_MS 150
 #define CLIENT_TOTAL_MS 25000
+#define CLIENT_LINK_MS 60000   /* rel037: inside the lobby the joiner waits longer, from the start of the join: Steam showed the host its new member 28 s after the join (live inv37b) */
 #define SEARCH_MS 9000
 #define PROTO 1
 
@@ -157,6 +158,7 @@ typedef struct cst_hub {
     uint64_t req[8];
     DWORD req_t[8];
     int n_req;
+    int n_req_logged;
     uint64_t failed[8];
     DWORD failed_t[8];
     int dirty;
@@ -257,7 +259,10 @@ static void hub_pump(cst_hub *h)
         case CST_EV_SESSION_REQUEST: {
             int have = 0;
             for (int i = 0; i < h->n_req; i++) have |= h->req[i] == ev.id2;
-            if (!have && h->n_req < 8) h->req_t[h->n_req] = GetTickCount(), h->req[h->n_req++] = ev.id2;
+            if (!have && h->n_req < 8) {
+                h->req_t[h->n_req] = GetTickCount(), h->req[h->n_req++] = ev.id2;
+                if (h->n_req_logged < 40) h->n_req_logged++, cn_log("steam: session request on the pipe from %llu", ULL(ev.id2));
+            }
             break;
         }
         case CST_EV_SESSION_FAILED:
@@ -866,7 +871,7 @@ static int st_service(void *sp, cn_event *out, int max)
                             client_fail(s, "the host left the lobby before the link opened");
                     }
                 }
-                if (s->stage == S_C_LOBBY && (int32_t)(now - s->t0) > CLIENT_TOTAL_MS) client_fail(s, "the host did not answer on the Steam pipe (firewall / relay problem?)");
+                if (s->stage == S_C_LOBBY && (int32_t)(now - s->t0) > CLIENT_LINK_MS) client_fail(s, "the host did not answer on the Steam pipe (firewall / relay problem?)");
                 break;
             }
             if (s->stage != S_C_LINKED && s->stage != S_C_LOBBY && s->stage != S_DEAD && (int32_t)(now - s->t0) > CLIENT_TOTAL_MS) client_fail(s, "timed out");

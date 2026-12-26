@@ -3,7 +3,8 @@
  * instead of teleports (a teleport sweeps the player's capsule through every event zone and kill volume on the straight line: ef6 / e1s3).
  * Not part of the product DLL. Build: sh native/build_plug.sh r1plug_walk8 plug_walk.c ; load: console `plug load <abs path>`; commands: `P walk ...`.
  *
- *   P walk to <unit hex> <x> <z> [<x> <z> ...] [r=<arrive radius>] [t=<seconds>] [a=0|1]   start (up to 64 points; y is ignored: stairs are walked)
+ *   P walk to <unit hex> <x> <z> [<x> <z> ...] [r=<arrive radius>] [t=<seconds>] [a=0|1] [l=1]   start (up to 64 points; y is ignored: stairs are walked)
+ *                            l=1 (rel037, long measurements without console polling): the route starts again after the last point, and a point the walker is stuck at is skipped
  *   P walk status            one line: state, point k/n, unit position, distance, stuck count, mirror bit, yaw bias, A presses, elapsed
  *   P walk stop              neutral stick (user 0 stays synthetic and neutral: never "pad 0 off")
  *   P guard on [unit hex] | off | status   (rev1 live 10, l10a: Jill died of a bite 4 s before the harness's polled waggle) the bite guard: while the unit's
@@ -41,6 +42,7 @@ static struct {
     float arrive;
     DWORD t0, tmax_ms;
     int press_a;
+    int loop, laps, skips;
     /* control */
     int mirror;              /* 0: s = +1, 1: s = -1 */
     float bias;              /* radians added to the wanted direction */
@@ -143,7 +145,10 @@ static void on_frame_(void)
     if (d < W.arrive) {
         A->log("plug_walk: point %d/%d reached at (%.0f,%.0f,%.0f) after %lu ms", W.k + 1, W.n, x, y, z, (unsigned long)(now - W.t0));
         W.k++, W.stuck = 0, W.best_d = 1e9f, W.st = now, W.kt = now;
-        if (W.k >= W.n) { finish(W_DONE); return; }
+        if (W.k >= W.n) {
+            if (!W.loop) { finish(W_DONE); return; }
+            W.k = 0, W.laps++;
+        }
         dx = W.px[W.k] - x, dz = W.pz[W.k] - z, d = sqrtf(dx * dx + dz * dz);
     }
     /* stuck window */
@@ -152,7 +157,10 @@ static void on_frame_(void)
         W.stuck++, W.stuck_total++, W.st = now, W.best_d = d;
         A->log("plug_walk: no progress to point %d/%d for 1.5 s (distance %.0f, period %d at this point)", W.k + 1, W.n, d, W.stuck);
         if (W.press_a && W.stuck <= 3) { W.a_until = now + 200; W.a_taps++; }
-        if (W.stuck >= 4) { finish(W_STUCK); return; }
+        if (W.stuck >= 4) {
+            if (!W.loop) { finish(W_STUCK); return; }
+            W.k = (W.k + 1) % W.n, W.stuck = 0, W.best_d = 1e9f, W.st = now, W.kt = now, W.skips++;
+        }
     }
     /* camera forward */
     unsigned root = rd32(0x11E00B8u), mgr = root ? rd32(root + 0xCE0) : 0;
@@ -230,6 +238,7 @@ static int on_cmd(const char *name, const char *arg, char *out, int size)
             else if (!strncmp(tok, "t=", 2)) W.tmax_ms = (DWORD)(atof(tok + 2) * 1000.0);
             else if (!strncmp(tok, "a=", 2)) W.press_a = atoi(tok + 2);
             else if (!strncmp(tok, "m=", 2)) W.mirror = atoi(tok + 2) != 0;
+            else if (!strncmp(tok, "l=", 2)) W.loop = atoi(tok + 2) != 0;
             else if (k < 128) {
                 float v = (float)atof(tok);
                 if (k % 2 == 0) W.px[k / 2] = v;
@@ -256,6 +265,7 @@ static int on_cmd(const char *name, const char *arg, char *out, int size)
     snprintf(out, size, "walk: %s point %d/%d unit %08x pos (%.0f,%.0f,%.0f) distance %.0f stuck %d (total %d) A taps %d mirror %d bias %.2f cam (%.2f,%.2f)%s err %.2f elapsed %lu ms",
              k_state[W.state], W.k < W.n ? W.k + 1 : W.n, W.n, W.unit, W.last_x, W.last_y, W.last_z, W.last_d, W.stuck, W.stuck_total, W.a_taps, W.mirror, W.bias,
              W.fx, W.fz, W.cam_ok ? "" : " (kept)", W.last_err, (unsigned long)(W.state == W_IDLE ? 0 : GetTickCount() - W.t0));
+    if (W.loop) { size_t n = strlen(out); snprintf(out + n, (size_t)size - n, " | loop: laps %d skips %d", W.laps, W.skips); }
     return 1;
 }
 

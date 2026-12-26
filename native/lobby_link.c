@@ -155,7 +155,8 @@ static void on_note(void *user, const cs_note *n)
     case CS_N_PEER_LEAVE:  /* host: the player is gone (the session has already dropped him) */
         if (k->mode == L1N_HOST && cs_remote_pid(k->s) < 0) set_state(k, L1NS_WAIT);
         if (k->mode == L1N_HOST && n->b != 2) {   /* b = 2: his old link was replaced by a new one (a quick rejoin): nobody left */
-            int r = n->b == 3 ? L1RS_NONE : (n->a || n->b == 1) ? L1RS_PARTNER_LOST : L1RS_PARTNER_LEFT;   /* b = 3: this host removed him */
+            /* b = 3: this host removed him; in the lobby nothing is said, in a running game the host reads that he plays on alone */
+            int r = n->b == 3 ? (k->started ? L1RS_PARTNER_LEFT : L1RS_NONE) : (n->a || n->b == 1) ? L1RS_PARTNER_LOST : L1RS_PARTNER_LEFT;
             if (n->text && n->text[0]) snprintf(k->last_peer, sizeof k->last_peer, "%s", n->text);
             set_reason(k, r, k->last_peer, "");
             if (k->started && r != L1RS_NONE) k->peer_gone++, k->peer_gone_kind = r;
@@ -174,6 +175,13 @@ static void on_note(void *user, const cs_note *n)
     case CS_N_WAIT:        /* this PC has loaded and waits for the partner at the barrier (a = seconds) */
         k->wait_s = n->a, k->wait_at = cs_now(k->s);
         snprintf(k->wait_name, sizeof k->wait_name, "%s", n->text ? n->text : "");
+        break;
+    case CS_N_SESSION:     /* the host changed the rules while the game runs (the pause page's Downed / revive row): the started copy of the flags follows */
+        if (k->started) {
+            cp_session ss;
+            cs_session_get(k->s, &ss);
+            k->set.flags = ss.flags;
+        }
         break;
     case CS_N_LOAD_BEGIN:
         k->load_begins++;
@@ -437,6 +445,8 @@ static void get_info_u(lk_t *k, lk_info *o)
     memset(o, 0, sizeof *o);
     o->role = o->remote_role = -1;
     o->host = k->mode == L1N_HOST;
+    /* the counters of past sessions stay readable while the link is off: read as 0 they made the next join (or host) announce the old end again ("removed by the host") */
+    o->peer_gone = k->peer_gone, o->peer_gone_kind = k->peer_gone_kind, o->ended = k->ended, o->ended_reason = k->ended_reason;
     if (k->mode == L1N_OFF) return;
     o->role = local_slot(k);
     int rp = cs_remote_pid(k->s);
@@ -449,7 +459,6 @@ static void get_info_u(lk_t *k, lk_info *o)
     o->reason = k->reason;
     snprintf(o->ra1, sizeof o->ra1, "%s", k->ra1), snprintf(o->ra2, sizeof o->ra2, "%s", k->ra2);
     snprintf(o->last_peer, sizeof o->last_peer, "%s", k->last_peer);
-    o->peer_gone = k->peer_gone, o->peer_gone_kind = k->peer_gone_kind, o->ended = k->ended, o->ended_reason = k->ended_reason;
     uint32_t now = cs_now(k->s);
     o->silent_s = k->silent_s, o->silent_age_ms = now - k->silent_at;
     o->wait_s = k->wait_s, o->wait_age_ms = now - k->wait_at;
@@ -552,7 +561,7 @@ void lk_get_info(lk_t *k, lk_info *o) { LOCKED(k, get_info_u(k, o)); }
 
 static int kick_u(lk_t *k)
 {
-    if (k->mode != L1N_HOST || k->started || cs_phase(k->s) != CP_PHASE_LOBBY) return 0;
+    if (k->mode != L1N_HOST) return 0;   /* in the lobby and in a running game (the pause page's row): the session refuses a rejoin after the start */
     int pid = cs_remote_pid(k->s);
     return pid > 0 && cs_kick(k->s, pid);
 }

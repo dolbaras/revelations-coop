@@ -109,6 +109,10 @@ int cs_submit_state(cs_t *s, const cp_state *st);
 /* interpolated state of another player, shown ~100 ms in the past; now_ms on the session clock (cs_now) */
 int cs_remote_sample(cs_t *s, int pid, uint32_t now_ms, cp_state *out);
 
+/* rel037 (lab meter): the newest raw sample with its arrival time and the (local - sender) difference in use; the partner's clock = ours + off_ms (heartbeat echo), 0 = not known yet */
+int cs_remote_newest(cs_t *s, int pid, cp_state *out, uint32_t *rx_ms, int32_t *off_ms);
+int cs_clock_offset(cs_t *s, int pid, int32_t *off_ms, int *rtt_ms);
+
 int cs_send_event(cs_t *s, unsigned kind, const void *body, unsigned len);   /* reliable, to everybody */
 
 /* stage 6 world records: unreliable + sequenced (newest wins), only while PLAYING, body <= CP_WORLD_MAX. The receiver polls its inbox from the game thread (a ring of the newest 64). */

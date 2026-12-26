@@ -26,6 +26,7 @@ void world_p2carry_section(unsigned area)   /* rolebarrier1_game.c sect_start: a
 {
     p2c_sect_area = area;
     p2c_sect_new = 1;
+    bg_sect_serial++;   /* bare_pass (bag1_game.inc) looks at the humans' bags again */
 }
 
 static int p2c_gate(void) { return f_p2carry && !net1_session_active() && menu_split_armed(); }

@@ -362,6 +362,7 @@ static int g_eps_ep, g_eps_eq;       /* the armed choice (0 = none) */
 static int g_eps_pad;                /* the screen was confirmed with a gamepad: the route presses the pad A, else the keyboard Enter (the game switches its button glyphs to the device it last saw) */
 static unsigned g_eps_page;          /* the Campaign page object the screen was opened from */
 static int g_eps_route;              /* the label id of the stock row to press once the screen is closed (0 = none) */
+static unsigned g_eps_swaps0;        /* warp_episode_swaps() when the choice was armed: a load counts only when the record was really swapped since */
 static unsigned g_eps_route_until;
 static unsigned g_eps_main_since;    /* the main page has been seen idle since (while armed) */
 static unsigned g_eps_opens, g_eps_starts, g_eps_routes, g_eps_disarms;
@@ -407,6 +408,7 @@ static void eps_disarm(const char *why)
         g_eps_disarms++;
     }
     warp_episode_off(why);
+    world_bare_cancel();
     g_eps_ep = g_eps_eq = 0;
     g_eps_route = 0;
     g_eps_main_since = 0;
@@ -557,6 +559,8 @@ static void eps_start(void)
         return;
     }
     g_eps_ep = ep, g_eps_eq = eq;
+    g_eps_swaps0 = warp_episode_swaps();
+    world_bare_arm(ep, eq == EPS_EQ_NEW);
     g_eps_route = eps_row_label(eq);
     g_eps_route_until = (GetTickCount() + 6000u) | 1u;
     g_eps_main_since = 0;
@@ -600,13 +604,16 @@ static void eps_route_try(unsigned s)
 /* once per frame: when the armed section is not wanted any more */
 static void eps_watch(unsigned now, int idle)
 {
+    world_bare_watch();   /* 0.3.7: the Episode Select run ends at the title or in another section */
     if (!g_eps_ep && !warp_episode_id()) return;
     if (!warp_episode_id()) {   /* switched off elsewhere (the lab console) */
+        world_bare_cancel();
         g_eps_ep = g_eps_eq = 0, g_eps_route = 0;
         return;
     }
     if (!g_eps_ep) return;   /* armed by the lab console (`warp <section>`), not by the player's Episode Select: it stays until `warp off` (the lab runners' sections) */
     if (level_present()) {
+        if (warp_episode_swaps() != g_eps_swaps0) world_bare_loaded();
         eps_disarm("the section has loaded");
         return;
     }
@@ -1533,7 +1540,9 @@ static void menu_frame(void)
     }
     if (g_autoopen_wait && !g_open) {
         if (idle) want_open = 1, g_autoopen_wait = 0;
-        else if ((int)(now - g_autoopen_wait) > 30000) g_autoopen_wait = 0;   /* not at the title within 30 s (in a level, a menu of its own): the link runs on, the screen stays shut */
+        else if (net_guest()) g_autoopen_wait = now | 1;   /* rel037: while the join runs or stands, the screen waits for the title menu however long the game's start takes (a cold start
+                                                            * from "Join game" needs more than 30 s for the logos, "Press to start" and the autosave notice; the room was joined and nothing showed) */
+        else if ((int)(now - g_autoopen_wait) > 30000) g_autoopen_wait = 0;   /* the join failed or ended and no title menu within 30 s: the screen stays shut */
     } else if (g_open)
         g_autoopen_wait = 0;
     if (g_closing) {   /* wait until nothing is held (3 quiet polls) or 1.5 s, then give the menu back */

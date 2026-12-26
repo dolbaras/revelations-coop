@@ -305,6 +305,83 @@ static void hunk_local_pass(uint32_t now)
     }
 }
 
+/* 0.3.7: a bare human gets a start kit (bag1.h bg_bare_plan), and only in the first section of an Episode Select New Game run (bg_run). Called every frame, session
+ * or not; the guest of a network game is served by the seed and kit of bag_pass. bg_sect_serial counts the section starts (world_p2carry_section). */
+static volatile unsigned bg_sect_serial;
+static struct { uint32_t unit, ms; unsigned serial; int done; } bg_bare_st[2];
+static bg_run bg_es_run;   /* menu.c arms it, the passes below end it */
+void world_bare_arm(int ep, int new_game)
+{
+    bg_run_arm(&bg_es_run, ep, new_game);
+    if (bg_es_run.pend) wlog("bag: Episode Select, episode %d with New Game equipment: its first section may give the start kit", ep);
+}
+void world_bare_cancel(void) { bg_run_cancel(&bg_es_run); }
+void world_bare_loaded(void) { bg_run_loaded(&bg_es_run); }
+/* the running area decides whether the run is still in its first section (also called by menu.c's frame, so that the title is always seen) */
+void world_bare_watch(void)
+{
+    int live = bg_es_run.live, title = 0;
+    if (!live) return;
+    unsigned sec = rolebarrier_section(&title);
+    bg_run_see(&bg_es_run, sec, title);
+    if (!bg_es_run.live) wlog("bag: Episode Select run of episode %d left its first section (%s %08x): no start kit from here on", live, title ? "title" : "section", sec);
+}
+static void bare_pass(uint32_t now)
+{
+    static uint32_t last;
+    if ((int32_t)(now - last) < 500) return;
+    last = now;
+    world_bare_watch();
+    int tl = 0, own = g_own;
+    if (!bg_es_run.live) return;
+    unsigned may = bg_run_slots(&bg_es_run, rolebarrier_section(&tl), net1_session_active(), bound, g_client, own, menu_split_armed());
+    if (!may) return;
+    for (unsigned s = 0; s < 2; s++) {   /* a human whose unit is gone (game over, a reload of the section) is looked at again */
+        uint32_t u = 0;
+        wh_player_by_slot(&MEM, s, &u);
+        if (!u) bg_bare_st[s].unit = 0;
+    }
+    uint32_t root = rd32(SOLO_CAMROOT), vp0 = root ? rd32(root + 0x34) : 0, m0 = root ? rd32(root + 0xCE0) : 0, m1 = root ? rd32(root + 0xCE4) : 0;
+    if (!vp0 || (vp0 != m0 && vp0 != m1)) return;   /* a cutscene / loading */
+    if (hk2_active()) return;
+    for (unsigned s = 0; s < 2; s++) {
+        if (!(may & (1u << s))) continue;
+        uint32_t u = 0, o = 0, mine[BG_SLOTS], his[BG_SLOTS];
+        int cur = -1, ocur = -1;
+        wh_player_by_slot(&MEM, s, &u);
+        wh_player_by_slot(&MEM, 1 - s, &o);
+        if (!u || !o || rd32(u + WH_U_KIND) != 1 || wh_unit_class(&MEM, u) == HK_CLASS_HUNK || wh_unit_class(&MEM, o) == HK_CLASS_HUNK || !bg_unit_placed(u) || !bg_unit_placed(o)
+            || rdf(u + 0xE38) <= 0.0f || (rd32(u + 0xE1C) & 1u))
+            continue;
+        unsigned serial = bg_sect_serial;
+        if (bg_bare_st[s].unit != u || bg_bare_st[s].serial != serial) bg_bare_st[s].unit = u, bg_bare_st[s].serial = serial, bg_bare_st[s].ms = now ? now : 1, bg_bare_st[s].done = 0;
+        if (bg_bare_st[s].done || !bg_settled(bg_bare_st[s].ms, now)) continue;
+        if (!bg_read(u, mine, &cur) || !bg_read(o, his, &ocur)) continue;
+        bg_bare_st[s].done = 1;   /* once, whatever the calls give */
+        bg_bare_kit k;
+        if (!bg_bare_plan(mine, his, &k)) continue;
+        int added = 0, knife = 0, sets = 0;
+        for (int i = 0; i < 3 && bg_fsm_ok(BG_ADDWEAPON); i++) {
+            uint32_t c = k.gun[i], nowb[BG_SLOTS];
+            int nc = -1;
+            if (!c) continue;
+            c = bg_fallback(c, bg_arc_ok(c));
+            if (!c || !bg_read(u, nowb, &nc) || bg_find(nowb, c) >= 0 || !bg_item_room(c)) continue;
+            bg_fsm(BG_ADDWEAPON, u, c), added++;
+        }
+        if (bg_fsm_ok(BG_ADDWEAPON) && bg_arc_ok(k.knife) && bg_item_room(k.knife)) bg_fsm_slot(BG_ADDWEAPON, u, k.knife, BK_KNIFE_ITEM), knife = 1;
+        uint32_t pk = rd32(u + WH_U_BAG), vt = pk ? rd32(pk) : 0, af = vt == BG_PACK_VT ? rd32(vt + 4u * 11u) : 0;
+        int ammo_ok = af == BG_PACK_AMMO_SET;
+        for (unsigned i = 0; ammo_ok && i < sizeof bg_ammo_sig; i++) ammo_ok = rd8(af + i) == bg_ammo_sig[i];
+        for (unsigned i = 0; ammo_ok && i < BK_AMMO; i++)
+            if (k.ammo[i] > rd32(pk + 0x40u + 4u * i)) ((bg_ammo_fn)(uintptr_t)af)((void *)(uintptr_t)pk, i, k.ammo[i]), sets++;
+        if (added && bg_fsm_ok(BG_EQUIPSLOT)) bg_fsm(BG_EQUIPSLOT, u, 0);
+        bg_read(u, mine, &cur);
+        wlog("bag: the human in slot %u started the section with no gun and no knife: given the partner's guns (%d), a knife (%s) and %d reserve count(s): now %08x %08x %08x, knife %08x",
+             s, added, knife ? "added" : "not added", sets, (unsigned)mine[0], (unsigned)mine[1], (unsigned)mine[2], (unsigned)mine[BK_KNIFE_ITEM]);
+    }
+}
+
 /* both PCs, logic thread, model lock, a level being played */
 static void bag_pass(uint32_t now)
 {

@@ -176,6 +176,12 @@ static void reset_epoch(p1_rx *r, unsigned epoch)
     r->pkt_flags = 0;
 }
 
+void p1_rx_restart(p1_rx *r)
+{
+    reset_epoch(r, r->epoch);
+    r->have_epoch = 0, r->have_off = 0;
+}
+
 static void track_latency(p1_rx *r, uint32_t now, uint32_t stamp)
 {
     int32_t off = tdiff(now, stamp);
@@ -204,6 +210,8 @@ void p1_rx_packet(p1_rx *r, uint32_t now, const cp_pad *pkt, unsigned cur_epoch)
     if (!r->have_epoch || r->epoch != pkt->epoch) reset_epoch(r, pkt->epoch);
     r->st.packets++;
     r->last_rx = now, r->have_rx = 1, r->alive = 1;
+    if (r->have_seq && (int16_t)(uint16_t)(pkt->seq - (uint16_t)r->ext_hi) < 0 && tdiff(now, r->last_new) > P1_RESYNC_MS && tdiff(pkt->t_ms, r->last_new_t) > 0)
+        r->have_seq = 0, r->npend = 0;   /* rel037: the sender's numbering started again (it left and came back): take it as a first packet */
     uint32_t newest;
     int32_t delta;
     if (!r->have_seq) {
@@ -242,6 +250,7 @@ void p1_rx_packet(p1_rx *r, uint32_t now, const cp_pad *pkt, unsigned cur_epoch)
             track_latency(r, now, t_rec[i]);
         }
     }
+    if (any_new) r->last_new = now, r->last_new_t = pkt->t_ms;
     if (!any_new) {
         if (newest == r->applied_hi) r->st.keepalive_or_dup++;
         else r->st.late++;
@@ -365,7 +374,50 @@ void p1_tx_status(const p1_tx *t, char *out, size_t size)
 void p1_corr_defaults(p1_corr_cfg *c)
 {
     c->soft_xz = 40.0f, c->hard_xz = 200.0f, c->hard_y = 120.0f, c->jump_xz = 500.0f, c->soft_ms = 1500, c->min_tp_ms = 750;
-    c->glide = 0, c->glide_tau_ms = 350.0f, c->glide_speed = 320.0f;
+    c->glide = 1, c->glide_tau_ms = 400.0f, c->glide_speed = 150.0f, c->glide_dead = 4.0f, c->align_ms = 100;
+}
+
+void p1_trail_reset(p1_trail *tr) { tr->n = 0, tr->head = 0; }
+
+void p1_trail_push(p1_trail *tr, uint32_t t_ms, float x, float z)
+{
+    if (tr->n && tr->t[tr->head] == t_ms) {   /* two passes in one tick of the clock: the newer position */
+        tr->x[tr->head] = x, tr->z[tr->head] = z;
+        return;
+    }
+    if (tr->n && tdiff(t_ms, tr->t[tr->head]) < 0) p1_trail_reset(tr);   /* a clock that goes back: another session */
+    tr->head = tr->n ? (tr->head + 1) % P1_TRAIL : 0;
+    tr->t[tr->head] = t_ms, tr->x[tr->head] = x, tr->z[tr->head] = z;
+    if (tr->n < P1_TRAIL) tr->n++;
+}
+
+int p1_trail_at(const p1_trail *tr, uint32_t t_ms, float xz[2])
+{
+    if (!tr->n) return 0;
+    int newer = tr->head;
+    if (tdiff(t_ms, tr->t[newer]) >= 0) {
+        xz[0] = tr->x[newer], xz[1] = tr->z[newer];
+        return 1;
+    }
+    for (int k = 1; k < tr->n; k++) {
+        int i = (tr->head - k + P1_TRAIL) % P1_TRAIL;
+        if (tdiff(t_ms, tr->t[i]) >= 0) {
+            int32_t span = tdiff(tr->t[newer], tr->t[i]);
+            float u = span > 0 ? (float)tdiff(t_ms, tr->t[i]) / (float)span : 0.0f;
+            xz[0] = tr->x[i] + (tr->x[newer] - tr->x[i]) * u, xz[1] = tr->z[i] + (tr->z[newer] - tr->z[i]) * u;
+            return 1;
+        }
+        newer = i;
+    }
+    return 0;
+}
+
+void p1_trail_shift(p1_trail *tr, float dx, float dz)
+{
+    for (int k = 0; k < tr->n; k++) {
+        int i = (tr->head - k + P1_TRAIL) % P1_TRAIL;
+        tr->x[i] += dx, tr->z[i] += dz;
+    }
 }
 
 float p1_glide_step(float err_xz, uint32_t dt_ms, const p1_corr_cfg *cfg)
@@ -391,7 +443,7 @@ int p1_correct(p1_rx *r, uint32_t now, const p1_corr_cfg *cfgp, const p1_unit_op
     int waitres = wanted ? P1_C_WAIT : P1_C_NONE;
     if (!ops || !ops->get) return res->action = waitres;
     if (r->mode != P1_MODE_RUN || r->hold_flags) {
-        r->soft_on = 0;
+        r->soft_on = 0, r->nudge_run = 0;
         return res->action = waitres;
     }
     if (!r->tgt.valid || tdiff(now, r->state_rx) > r->cfg.state_stale_ms || (r->tgt.flags & P1_HOLD_MASK) || r->tgt.epoch != r->epoch) return res->action = waitres;
@@ -399,7 +451,13 @@ int p1_correct(p1_rx *r, uint32_t now, const p1_corr_cfg *cfgp, const p1_unit_op
     float pos[3], yaw = 0;
     if (!ops->get(ops->user, pos, &yaw)) return res->action = waitres;
     if (fabsf(pos[0]) < 0.01f && fabsf(pos[1]) < 0.01f && fabsf(pos[2]) < 0.01f) return res->action = waitres;
-    float dx = r->tgt.pos[0] - pos[0], dz = r->tgt.pos[2] - pos[2];
+    int smooth = cfg.glide && ops->nudge;
+    float ref[2] = {pos[0], pos[2]};
+    if (smooth && ops->past) {   /* rel037: the sample is older than now: compare it with where the puppet was then */
+        float p[2];
+        if (ops->past(ops->user, cfg.align_ms, p)) ref[0] = p[0], ref[1] = p[1];
+    }
+    float dx = r->tgt.pos[0] - ref[0], dz = r->tgt.pos[2] - ref[1];
     float exz = sqrtf(dx * dx + dz * dz), ey = fabsf(r->tgt.pos[1] - pos[1]);
     res->err_xz = exz, res->err_y = ey;
     if (exz > 0.001f) res->dir[0] = dx / exz, res->dir[1] = dz / exz;
@@ -418,7 +476,7 @@ int p1_correct(p1_rx *r, uint32_t now, const p1_corr_cfg *cfgp, const p1_unit_op
     if (reason == P1_R_NONE) {
         if (exz >= cfg.jump_xz) reason = P1_R_JUMP, limit = 250;
         else if (exz >= cfg.hard_xz || ey >= cfg.hard_y) reason = P1_R_HARD;
-        else if (exz >= cfg.soft_xz || (cfg.glide && r->soft_on && exz >= cfg.soft_xz * 0.5f)) {   /* (glide: once in the soft state it holds down to half of the band, so the glide ends close to the target) */
+        else if (exz >= cfg.soft_xz) {
             if (!r->soft_on) r->soft_on = 1, r->soft_since = now;
             if (tdiff(now, r->soft_since) >= cfg.soft_ms) reason = P1_R_SOFT_TIMEOUT;
             else {
@@ -426,16 +484,29 @@ int p1_correct(p1_rx *r, uint32_t now, const p1_corr_cfg *cfgp, const p1_unit_op
                 if (res->strength > 1.0f) res->strength = 1.0f;
                 if (res->strength < 0.0f) res->strength = 0.0f;
                 r->st.soft_ticks++;
-                return res->action = P1_C_SOFT;
+                res->action = P1_C_SOFT;
             }
         } else
             r->soft_on = 0;
     }
-    if (reason == P1_R_NONE) return res->action = P1_C_NONE;
+    if (reason == P1_R_NONE) {
+        if (smooth && exz > cfg.glide_dead) {   /* rel037: a small shift toward the sample every pass; the history moves with it (ops->nudge) */
+            uint32_t dt = r->nudge_run ? now - r->nudge_t : 16u;
+            float step = p1_glide_step(exz, dt, &cfg);
+            r->nudge_t = now, r->nudge_run = 1;
+            if (step > 0.0f) {
+                ops->nudge(ops->user, res->dir[0] * step, res->dir[1] * step);
+                r->st.nudges++, r->st.nudge_sum += step;
+            }
+            return res->action = P1_C_SOFT;
+        }
+        r->nudge_run = 0;
+        return res->action;
+    }
     if (r->have_last_tp && tdiff(now, r->last_tp) < limit) return res->action = P1_C_WAIT;
     if (!ops->tp || !ops->tp(ops->user, r->tgt.pos, r->tgt.yaw)) return res->action = P1_C_WAIT;
     r->last_tp = now, r->have_last_tp = 1;
-    r->need_tp = 0, r->tele_pending = 0, r->soft_on = 0;
+    r->need_tp = 0, r->tele_pending = 0, r->soft_on = 0, r->nudge_run = 0;
     r->st.tp_total++;
     switch (reason) {
     case P1_R_RESUME: r->st.tp_resume++; break;

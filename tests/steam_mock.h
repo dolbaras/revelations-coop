@@ -21,6 +21,7 @@ void mock_set_time(uint32_t ms);
 uint32_t mock_time(void);
 void mock_set_faults(int loss_pct, int dup_pct, int reorder_pct, int delay_ms, int jitter_ms, uint32_t seed);   /* unreliable messages; reliable only delayed */
 void mock_set_implicit_accept(int on);                   /* sending to someone who asked first accepts his session (Steam does this) */
+void mock_set_member_lag(int ms);                         /* the others see a new lobby member only after ms (live: 28 s once) */
 void mock_set_init_fail(mock_user *u, const char *why);  /* init() of this user fails (Steam offline) */
 
 /* inspection */

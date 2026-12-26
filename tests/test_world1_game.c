@@ -1066,6 +1066,10 @@ static void t_puppet_credit(void)
     CHECK(ck_hold_release(1, 1, 0, 0, 5000, 100000) == 0, "hold: not in a movie / scene camera / pause view");
     CHECK(ck_hold_release(0, 1, 1, 0, 5000, 100000) == 0, "hold: switched off (lab A/B)");
     CHECK(ck_unlock_wanted(1, 0x4000008e, 1, 0, 1, 1, 100000, 100000) == 1, "unlock: the second human locked by the story (E1C bit 2) in the play view");
+    /* rel037: the network game's second human is this PC's own (the guest): the 'never the own human' rule must not keep him locked */
+    CHECK(ck_unlock_wanted(1, 0x4000008e, 1, ck_unlock_own(1, 1, 1), 1, 1, 100000, 100000) == 1, "unlock: the network guest's own human (slot 1) in plain play is unlocked");
+    CHECK(ck_unlock_wanted(1, 0x4000008e, 1, ck_unlock_own(1, 1, 0), 1, 1, 100000, 100000) == 0, "unlock: not while the network rule says no (no session, cutscene, pause, down, held)");
+    CHECK(ck_unlock_own(0, 0, 1) == 0 && ck_unlock_own(1, 0, 1) == 1 && ck_unlock_own(0, 1, 1) == 0, "unlock: the network rule only ever frees the own human in slot 1, never slot 0");
     CHECK(ck_unlock_wanted(1, 0x4000008a, 1, 0, 1, 1, 100000, 100000) == 0, "unlock: no lock bit (the plain ThinkOff hold): nothing is touched");
     CHECK(ck_unlock_wanted(1, 0x4000008e, 0, 0, 1, 1, 100000, 100000) == 0, "unlock: never the own human");
     CHECK(ck_unlock_wanted(1, 0x4000008f, 1, 0, 1, 1, 100000, 100000) == 0, "unlock: never a dead one");

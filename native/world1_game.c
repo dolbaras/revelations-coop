@@ -1498,6 +1498,7 @@ static void world_frame(void)
     if (last_want || bound || solo_w.state != S1_W_IDLE || solo_w.back_pending) solo_pass();   /* ep1-solo: the story's switched-off humans and the watch */
     hk2_pass(GetTickCount());   /* rel028d: Hunk in the story's solo parts (hunk2_game.inc) */
     hunk_local_pass(GetTickCount());   /* hunk1.h: the start gun and the fall-out rescue of a Hunk human, session or not */
+    bare_pass(GetTickCount());         /* 0.3.7: a human who starts a section with no gun and no knife gets a start kit (bag1.h) */
     p2carry_pass(GetTickCount());      /* rel029a item 6: the second human's resources across sections (offline split game) */
     LeaveCriticalSection(&mcs);
 }

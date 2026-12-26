@@ -67,6 +67,18 @@ class Link:
         self.free_at = 0.0
         self.last_due = 0.0
         self.st = dict(pkts=0, bytes=0, lost=0, qdrop=0, dup=0, held=0, qmax=0.0, delivered=0)
+        # arrival gaps as the relay sees them (before the model): they separate a sender / network that pauses from a model that delays
+        self.in_last = None
+        self.gap_max = self.gap_int = 0.0      # whole run / since the last statistics line
+        self.gap200 = self.gap400 = 0
+
+    def arrived(self, now):
+        if self.in_last is not None:
+            g = now - self.in_last
+            self.gap_max, self.gap_int = max(self.gap_max, g), max(self.gap_int, g)
+            self.gap200 += g > 0.2
+            self.gap400 += g > 0.4
+        self.in_last = now
 
     def lose(self):
         if self.loss <= 0:
@@ -162,6 +174,27 @@ class Relay:
     def now(self):
         return time.perf_counter()
 
+    def reload_profile(self):
+        """--profile-file: "delay=40 jitter=10 loss=2" (both directions); a change of the file takes effect at once, the connection stays."""
+        path = self.args.profile_file
+        try:
+            m = os.stat(path).st_mtime_ns
+            if m == getattr(self, "profile_mtime", None):
+                return
+            with open(path, "r", encoding="ascii") as f:
+                text = f.read()
+        except OSError:
+            return
+        self.profile_mtime = m
+        vals = dict(w.split("=", 1) for w in text.split() if "=" in w)
+        for l in (self.up, self.down):
+            a = link_args(self.args, l.name)
+            a.update({k: float(v) for k, v in vals.items() if k in a})
+            keep = {k: getattr(l, k) for k in ("st", "last_due", "in_last", "gap_max", "gap_int", "gap200", "gap400")}
+            l.__init__(l.name, a, l.rng)
+            l.__dict__.update(keep)
+        self.log("profile %s; up %s" % (text.strip(), self.describe(self.up)))
+
     def push(self, due, sock, data, dest):
         self.seq += 1
         heapq.heappush(self.heap, (due, self.seq, sock, data, dest))
@@ -171,7 +204,7 @@ class Relay:
         if s is None:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
-            s.bind(("127.0.0.1", 0))
+            s.bind(("127.0.0.1" if self.server[0].startswith("127.") else "0.0.0.0", 0))   # a server on the LAN cannot be reached from a loopback source
             no_connreset(s)
             self.clients[caddr] = s
             self.by_sock[s] = caddr
@@ -190,6 +223,8 @@ class Relay:
             if a.stop_file and os.path.exists(a.stop_file):
                 self.log("stop file seen")
                 break
+            if a.profile_file:
+                self.reload_profile()
             timeout = 0.05
             if self.heap:
                 timeout = max(0.0, min(timeout, self.heap[0][0] - now))
@@ -200,6 +235,7 @@ class Relay:
                     data, src = s.recvfrom(65535)
                 except OSError:
                     continue
+                (self.up if s is self.front else self.down).arrived(now)
                 if s is self.front:
                     for due in self.up.schedule(now, len(data)):
                         self.push(due, self.upstream(src), data, self.server)
@@ -230,14 +266,17 @@ class Relay:
     @staticmethod
     def brief(l):
         s = l.st
-        return "%s %d pk %d KB lost %d qdrop %d" % (l.name, s["pkts"], s["bytes"] // 1024, s["lost"], s["qdrop"])
+        g, l.gap_int = l.gap_int, 0.0
+        return "%s %d pk %d KB lost %d qdrop %d gap %d ms (>200: %d, >400: %d)" % (
+            l.name, s["pkts"], s["bytes"] // 1024, s["lost"], s["qdrop"], g * 1000, l.gap200, l.gap400)
 
     @staticmethod
     def full(l):
         s = l.st
         n = max(1, s["pkts"])
-        return "packets %d, bytes %d, lost %d (%.1f%%), dropped by the rate queue %d (%.1f%%), duplicated %d, held back %d, peak queue %.0f ms" % (
-            s["pkts"], s["bytes"], s["lost"], 100.0 * s["lost"] / n, s["qdrop"], 100.0 * s["qdrop"] / n, s["dup"], s["held"], s["qmax"] * 1000)
+        return "packets %d, bytes %d, lost %d (%.1f%%), dropped by the rate queue %d (%.1f%%), duplicated %d, held back %d, peak queue %.0f ms, arrival gaps max %.0f ms (>200: %d, >400: %d)" % (
+            s["pkts"], s["bytes"], s["lost"], 100.0 * s["lost"] / n, s["qdrop"], 100.0 * s["qdrop"] / n, s["dup"], s["held"], s["qmax"] * 1000,
+            l.gap_max * 1000, l.gap200, l.gap400)
 
 
 def selftest(args):
@@ -320,6 +359,7 @@ def main():
     ap.add_argument("--stats", type=float, default=10)
     ap.add_argument("--log", default="")
     ap.add_argument("--stop-file", default="")
+    ap.add_argument("--profile-file", default="")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--selftest-packets", type=int, default=400)

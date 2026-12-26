@@ -510,8 +510,96 @@ static void t_sync(void)
     }
 }
 
+/* 0.3.7: a bare start (no gun, no knife; Episode Select with New Game equipment, the N100 sweep's 5-1 and 9-1 bags) gets the partner's guns, a knife and reserve */
+static void t_bare(void)
+{
+    uint32_t own[BG_SLOTS] = {0}, other[BG_SLOTS] = {0};
+    bg_bare_kit k;
+    own[11] = 0x80051900u, own[14] = 0x80051a00u;   /* unarmed + scanner classes of every bag: no gun, no knife */
+    other[0] = 0x80051200u, other[1] = 0x80051000u, other[2] = 0x80051300u;
+    CHECK(bg_bare(own) && bg_has_gun(other), "B the bare bag and the partner's set");
+    CHECK(bg_bare_plan(own, other, &k) == 1, "B bare and the partner armed: wanted");
+    CHECK(k.gun[0] == 0x80051200u && k.gun[1] == 0x80051000u && k.gun[2] == 0x80051300u && k.knife == BG_KNIFE_STD, "B the partner's three guns and the common knife");
+    CHECK(k.ammo[0] == 30 && k.ammo[1] == 20 && k.ammo[2] == 80 && k.ammo[3] == 0 && k.ammo[4] == 0, "B the starting reserve of those guns only");
+    other[BK_KNIFE_ITEM] = 0x80051830u;
+    CHECK(bg_bare_plan(own, other, &k) == 1 && k.knife == 0x80051830u, "B the partner's knife when he has one");
+    own[BK_KNIFE_ITEM] = 0x80051820u;
+    CHECK(bg_bare_plan(own, other, &k) == 0, "B a bag with a knife is never touched");
+    own[BK_KNIFE_ITEM] = 0, own[0] = 0x80051000u;
+    CHECK(bg_bare_plan(own, other, &k) == 0, "B a bag with a gun is never touched");
+    memset(own, 0, sizeof own), memset(other, 0, sizeof other);
+    CHECK(bg_bare_plan(own, other, &k) == 0, "B both bare (a story part without guns): nothing");
+}
+
+/* 0.3.7: WHERE the start kit may be given (bg_run): only the first section of a listed episode started from Episode Select with New Game equipment */
+static void t_bare_gate(void)
+{
+    bg_run r = {0, 0};
+    /* a normal New Game / Continue / chapter progression: Episode Select was never used */
+    bg_run_see(&r, 0x91050100u, 0);
+    CHECK(bg_run_slots(&r, 0x91050100u, 0, 0, 0, 0, 1) == 0 && bg_run_slots(&r, 0x91050100u, 1, 1, 0, 0, 0) == 0, "G no Episode Select: never (split, network host)");
+    /* the episodes: listed 4 5 7 8 9 11 only */
+    for (int ep = 0; ep <= 13; ep++) {
+        int want = ep == 4 || ep == 5 || ep == 7 || ep == 8 || ep == 9 || ep == 11;
+        CHECK(bg_run_listed(ep) == want, "G listed episodes");
+    }
+    CHECK(bg_run_first(5) == 0x91050100u && bg_run_first(11) == 0x910B0100u, "G the first section of an episode");
+    /* an armed choice does nothing until the section has loaded; other equipment never arms */
+    bg_run_arm(&r, 5, 1);
+    CHECK(r.pend == 5 && bg_run_slots(&r, 0x91050100u, 0, 0, 0, 0, 1) == 0, "G armed, not loaded: nothing");
+    bg_run_see(&r, 0, 1);
+    CHECK(r.pend == 5, "G the title does not drop an armed choice");
+    bg_run_cancel(&r);
+    bg_run_loaded(&r);
+    CHECK(!r.live, "G a dropped choice never becomes a run");
+    bg_run_arm(&r, 5, 0);
+    bg_run_loaded(&r);
+    CHECK(!r.live, "G Continue / Load Game / New Game+ equipment: no run");
+    bg_run_arm(&r, 1, 1);
+    bg_run_loaded(&r);
+    CHECK(!r.live, "G Episode 1 is not listed");
+    bg_run_arm(&r, 2, 1);
+    bg_run_loaded(&r);
+    CHECK(!r.live, "G Episode 2 is not listed");
+    /* the run */
+    bg_run_arm(&r, 5, 1);
+    bg_run_loaded(&r);
+    bg_run_cancel(&r);   /* menu.c drops the armed choice right after the load */
+    CHECK(r.live == 5, "G loaded: the run is live");
+    bg_run_see(&r, 0, 0);
+    CHECK(r.live == 5, "G a title card / loading does not end it");
+    bg_run_see(&r, 0x91050100u, 0);
+    CHECK(bg_run_slots(&r, 0x91050100u, 0, 0, 0, 0, 1) == 3u, "G offline split: both humans");
+    CHECK(bg_run_slots(&r, 0x91050100u, 0, 0, 0, 0, 0) == 0, "G split off, no session: nothing");
+    CHECK(bg_run_slots(&r, 0x91050100u, 1, 1, 0, 0, 0) == 1u && bg_run_slots(&r, 0x91050100u, 1, 1, 0, 1, 0) == 2u, "G network host: its own human only");
+    CHECK(bg_run_slots(&r, 0x91050100u, 1, 1, 1, 1, 0) == 0, "G network guest: never");
+    CHECK(bg_run_slots(&r, 0x91050100u, 1, 0, 0, 0, 0) == 0 && bg_run_slots(&r, 0x91050100u, 1, 1, 0, -1, 0) == 0, "G a session that is not bound / has no slot: nothing");
+    CHECK(bg_run_slots(&r, 0, 0, 0, 0, 0, 1) == 0 && bg_run_slots(&r, 0x91020200u, 0, 0, 0, 0, 1) == 0, "G nowhere else: not on a title card, not in the story-unarmed 2-2");
+    /* game over -> Continue in the first section: the same section again, the run goes on */
+    bg_run_see(&r, 0, 0);
+    bg_run_see(&r, 0x91050100u, 0);
+    CHECK(r.live == 5 && bg_run_slots(&r, 0x91050100u, 0, 0, 0, 0, 1) == 3u, "G Continue after game over in the first section: still open");
+    /* a later section ends it for good, also when the first section comes again */
+    bg_run_see(&r, 0x91050200u, 0);
+    CHECK(!r.live, "G the next section ends the run");
+    bg_run_see(&r, 0x91050100u, 0);
+    CHECK(bg_run_slots(&r, 0x91050100u, 0, 0, 0, 0, 1) == 0, "G and it does not come back");
+    /* quit to the title, then the main menu's Continue into the same section */
+    bg_run_arm(&r, 5, 1);
+    bg_run_loaded(&r);
+    bg_run_see(&r, 0, 1);
+    bg_run_see(&r, 0x91050100u, 0);
+    CHECK(!r.live && bg_run_slots(&r, 0x91050100u, 0, 0, 0, 0, 1) == 0, "G the title ends the run: a later Continue gets nothing");
+    bg_run_arm(&r, 9, 1);
+    bg_run_loaded(&r);
+    bg_run_end(&r);
+    CHECK(!r.live && !r.pend, "G end");
+}
+
 int main(void)
 {
+    t_bare();
+    t_bare_gate();
     t_m14a();
     t_rules();
     t_cut13();

@@ -76,6 +76,12 @@ int warp_episode_arm(unsigned id) { g_w_id = id; g_w_arms++; return id >> 24 == 
 void warp_episode_off(const char *why) { (void)why; if (g_w_id) g_w_offs++; g_w_id = 0; }
 unsigned warp_episode_id(void) { return g_w_id; }
 unsigned warp_episode_swaps(void) { return g_w_swaps; }
+/* 0.3.7: what menu.c tells the start kit of a bare human (world1_game.c is not linked here) */
+static int g_bare_ep, g_bare_new, g_bare_arms, g_bare_cancels, g_bare_loads;
+void world_bare_arm(int ep, int new_game) { g_bare_ep = ep, g_bare_new = new_game, g_bare_arms++; }
+void world_bare_cancel(void) { g_bare_cancels++; }
+void world_bare_loaded(void) { g_bare_loads++; }
+void world_bare_watch(void) {}
 void warp_gate(unsigned lo, unsigned hi) { (void)lo; (void)hi; }
 void testmode_pad_swap_base(int on) { g_swap_base = on != 0; }
 int testmode_pad_swap_base_get(void) { return g_swap_base; }
@@ -655,6 +661,7 @@ int main(void)
                 frames(40);
                 menu_cmd("eps", es, sizeof es);
                 CHECK(g_w_arms == 1 && g_w_id == 0x91030100u);
+                CHECK(g_bare_arms == 1 && g_bare_ep == 3 && g_bare_new == 0);   /* 0.3.7: Continue equipment is reported as not New Game */
                 CHECK(strstr(es, "screen closed") && strstr(es, "starts 1") && strstr(es, "armed episode 3 equipment 1") && strstr(es, "presses 1"));
                 CHECK(g_inj_n == 1 && g_inj_dik == 0x1C && g_padhold_n == 0 && g_act_orig_calls == ao2);   /* the game gets a confirm key (Enter): its own update runs the decide, the glue does not call the handler itself */
                 CHECK(menu_test_act(pe, 0, 0, fake_act_orig) == 7 && g_act_orig_calls == ao2 + 1);   /* (that decide, as the game would run it: a stock row) */
@@ -673,6 +680,7 @@ int main(void)
             frames(40);
             menu_cmd("eps", es, sizeof es);
             CHECK(g_w_id == 0 && g_w_offs >= 1 && strstr(es, "armed episode 0"));
+            CHECK(g_bare_cancels >= 1 && g_bare_loads == 0);   /* 0.3.7: a dropped choice never counts as loaded */
             /* the lab console's `warp <section>` (armed without the player's Episode Select) is not dropped by the watch: the lab runners need it to stay until `warp off` */
             {
                 unsigned offs0 = g_w_offs;
@@ -703,6 +711,7 @@ int main(void)
                 menu_cmd("eps", es, sizeof es);
                 CHECK(strstr(es, "screen closed") && strstr(es, "presses 2"));
                 CHECK(g_padhold_n == 1 && g_padhold_slot == 0 && g_padhold_btn == XINPUT_GAMEPAD_A && g_inj_n == n0);
+                CHECK(g_bare_ep == 1 && g_bare_new == 1);   /* 0.3.7: the default equipment is reported as New Game */
             }
             /* rel036: the Campaign Lobby's Switch character (the pad's Y), Select Outfit (the stock row is pressed, the lobby comes back when its page is closed) and Co-Op Play (the settings
              * page opens, the lobby comes back when it is closed) */

@@ -36,6 +36,7 @@
 #include "downed1.h"
 #include "net1.h"
 #include "puppet1.h"
+#include "split.h"   /* rel037: split_scene_now */
 #include "r1.h"
 #include "solo1.h"
 #include "grab1.h"   /* ep1-solo E11: the own human held by an enemy */
@@ -206,9 +207,35 @@ static uint32_t g_frames, g_state_sent;
 static p1_corr_result g_last_corr;
 static uint32_t g_last_log;
 static char g_last_tp[120];
-static uint32_t g_glide_last, g_glide_passes, g_glide_on_ms;   /* rel036: the soft correction (a smooth glide toward the target) */
-static float g_glide_dist, g_glide_err_sum;
+static uint32_t g_glide_passes, g_glide_blocked;   /* rel037: the smooth correction (shifts applied / skipped because they pushed into this PC's own human) */
+static uint32_t g_glide_state;                     /* rel037: shifts left out because the puppet's own state machine moves or holds him */
+static float g_glide_dist;
 static int g_glide_mode = 1;   /* 0 = plain position write, 1 = + the move object's teleport byte */
+static p1_trail g_trail;       /* rel037: the puppet's recent positions (time = the session clock) */
+static uint32_t g_trail_now;
+static unsigned g_trail_unit;
+
+/* ---- rel037 LAB meter (`net pad meter <file>` / `net pad meter off`): one CSV row per logic pass - this PC's own human, the partner's puppet, the partner's state sample as the
+ * correction sees it, the newest raw sample, the receive counters, the correction counters and the clock offset of the heartbeats. The rows of both PCs are joined offline (lab tool):
+ * true positions at matched times, visible delay, divergence. Off unless asked for. */
+static FILE *g_meter;
+static char g_meter_path[260];
+static volatile int g_meter_req;   /* 1 open g_meter_path, 2 close; served on the logic thread */
+static uint32_t g_meter_rows, g_meter_flush;
+static void meter_serve(void)
+{
+    if (!g_meter_req) return;
+    int req = g_meter_req;
+    g_meter_req = 0;
+    if (g_meter) fclose(g_meter), g_meter = NULL;
+    if (req == 1) {
+        g_meter = fopen(g_meter_path, "w");
+        g_meter_rows = 0;
+        if (g_meter) fputs("ms,role,ox,oy,oz,oyaw,olx,oly,orx,px,py,pz,pyaw,res,tx,ty,tz,rt,nt,nrx,off,clk_off,clk_rtt,st_rx,st_dup,st_old,st_gap,pad_rx,pad_lost,pad_late,link,mode,tp,tp_hard,tp_soft,tp_jump,tp_resume,tp_flag,soft,nudges,nudge_dist,hold\n", g_meter);
+        r1_log("puppet: meter %s -> %s", g_meter ? "on" : "FAILED to open", g_meter_path);
+    } else
+        r1_log("puppet: meter off (%u rows)", g_meter_rows);
+}
 
 static void ensure_init(void)
 {
@@ -389,10 +416,48 @@ static int unit_tp(void *u, const float pos[3], float yaw)
     wr32(unit + 0x4C, 0);
     ((unsigned(TC *)(unsigned, unsigned, unsigned))FN_REFRESH)(unit, rd32(unit + 0xF08), 1);
     wrf(unit + 0x1180, yaw);
+    p1_trail_reset(&g_trail);   /* rel037: the history ends here */
     g_tp_this_pass = 1;
     snprintf(g_last_tp, sizeof g_last_tp, "unit %08x to (%.1f, %.1f, %.1f) yaw %.2f at %lu", unit, pos[0], pos[1], pos[2], yaw, (unsigned long)GetTickCount());
     r1_log("puppet: teleport %s", g_last_tp);
     return 1;
+}
+
+static int unit_past(void *u, int ms_ago, float xz[2])
+{
+    (void)u;
+    return p1_trail_at(&g_trail, g_trail_now - (uint32_t)ms_ago, xz);
+}
+
+/* rel037: one small shift of the puppet toward the sender's sample (at most a few units a pass). The move object's teleport byte makes the engine accept the position (live rel036: a plain write
+ * was pulled back). A shift that would bring the puppet closer than 60 units to this PC's own human is left out: the two capsules must not push each other. */
+static void unit_nudge(void *u, float dx, float dz)
+{
+    unsigned slot = (unsigned)(size_t)u, unit = unit_by_slot(slot), own = unit_by_slot(1u - slot);
+    if (!unit) return;
+    /* only a standing or walking puppet is shifted (lower state 2..6: the waits, MoveState, AboutFaceState; the manager is unit+0xE80, the index at +0x3C). In every other state (a ladder or a climb,
+     * a dodge, a hit reaction, get up, a pickup, the mirror's hold) or in an enemy's grip (+0xE34) the engine moves or holds him, and he is left to the stock correction, as before 0.3.7 */
+    unsigned mg = rd32(unit + 0xE80);
+    int ix = mg ? (int)rd32(mg + 0x3C) : -1;
+    if (ix < 2 || ix > 6 || rd32(unit + 0xE34)) {
+        g_glide_state++;
+        return;
+    }
+    float x = rdf(unit + 0x40), z = rdf(unit + 0x48), nx = x + dx, nz = z + dz;
+    if (own) {
+        float ox = rdf(own + 0x40), oz = rdf(own + 0x48), d0 = sqrtf((x - ox) * (x - ox) + (z - oz) * (z - oz)), d1 = sqrtf((nx - ox) * (nx - ox) + (nz - oz) * (nz - oz));
+        if (d1 < 60.0f && d1 < d0 && fabsf(rdf(own + 0x44) - rdf(unit + 0x44)) < 100.0f) {
+            g_glide_blocked++;
+            return;
+        }
+    }
+    wrf(unit + 0x40, nx), wrf(unit + 0x48, nz);
+    if (g_glide_mode) {
+        unsigned mo = rd32(unit + 0xE88);
+        if (mo) wr8(mo + 0x2B4, 1);
+    }
+    p1_trail_shift(&g_trail, dx, dz);
+    g_glide_passes++, g_glide_dist += sqrtf(dx * dx + dz * dz);
 }
 
 /* a full-screen GUI that the engine draws in every viewport (same test as split.c): 1 = pause / game over, 2 = item / map menu */
@@ -548,9 +613,30 @@ static void release_roles(void)
 
 static void start_epoch(unsigned epoch)
 {
+    /* rel037: the first epoch after a time without roles (a new session, the partner back): the partner numbers his pad records from 0 again, and a new session starts at epoch 1 again, so the
+     * receiver would count every one of them as late and his puppet would get no input at all */
+    if (g_epoch_seen == 0xFFFFFFFFu && !g_solo) p1_rx_restart(&g_rx);
     g_epoch_seen = epoch;
     p1_tx_restart(&g_tx);
     g_have_prev = 0;
+}
+
+/* one row of the meter: positions read at the start of this pass (before any correction of ours), the sample given to the correction and the counters after it */
+static void meter_row(cs_t *cs, int role, int rp, const float *own, float oyaw, const cp_pad_rec *pad, const float *pup, float pyaw, int res, const cp_state *samp)
+{
+    cp_state nw;
+    uint32_t nrx = 0;
+    int32_t off = 0, coff = 0;
+    int crtt = -1;
+    cs_player_info pi;
+    uint32_t prx = 0;
+    memset(&nw, 0, sizeof nw), memset(&pi, 0, sizeof pi);
+    if (rp >= 0) cs_remote_newest(cs, rp, &nw, &nrx, &off), cs_clock_offset(cs, rp, &coff, &crtt), cs_player(cs, rp, &pi);
+    cs_pad_stats(cs, NULL, &prx, NULL);
+    fprintf(g_meter, "%u,%d,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%d,%.2f,%.2f,%.2f,%u,%u,%u,%d,%d,%d,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u,%u,%u,%u,%u,%u,%u,%.2f,%u\n", cs_now(cs), role, own[0], own[1], own[2], oyaw,
+            (int)pad->lx, (int)pad->ly, (int)pad->rx, pup[0], pup[1], pup[2], pyaw, res, samp->pos[0], samp->pos[1], samp->pos[2], samp->t_ms, nw.t_ms, nrx, (int)off, (int)coff, crtt, pi.rx, pi.dup, pi.old, pi.gap, prx, g_rx.st.lost, g_rx.st.late,
+            g_rx.link, g_rx.mode, g_rx.st.tp_total, g_rx.st.tp_hard, g_rx.st.tp_soft, g_rx.st.tp_jump, g_rx.st.tp_resume, g_rx.st.tp_flag, g_rx.st.soft_ticks, g_glide_passes, (double)g_glide_dist, (unsigned)g_rx.hold_flags);
+    if (++g_meter_rows - g_meter_flush >= 60) g_meter_flush = g_meter_rows, fflush(g_meter);
 }
 
 void puppet_frame(void)
@@ -560,8 +646,14 @@ void puppet_frame(void)
         return;
     }
     ensure_init();
+    meter_serve();
     g_frames++;
     DWORD now = GetTickCount();
+    float m_own[3] = {0, 0, 0}, m_pup[3] = {0, 0, 0}, m_oyaw = 0, m_pyaw = 0;
+    int m_res = 0;
+    cp_state m_samp;
+    cp_pad_rec m_pad;
+    memset(&m_samp, 0, sizeof m_samp), memset(&m_pad, 0, sizeof m_pad);
     lk_t *lk = net1_link_peek();
     cs_t *cs = lk && !g_solo ? lk_session(lk) : NULL;
     int role = 0;
@@ -606,6 +698,10 @@ void puppet_frame(void)
 
     unsigned own = unit_by_slot((unsigned)role), pup = unit_by_slot((unsigned)(1 - role));
     g_pup_for_cam = pup, g_pup_slot = 1 - role;
+    if (g_meter) {
+        if (own) m_own[0] = rdf(own + 0x40), m_own[1] = rdf(own + 0x44), m_own[2] = rdf(own + 0x48), m_oyaw = rdf(own + 0x1180);
+        if (pup) m_pup[0] = rdf(pup + 0x40), m_pup[1] = rdf(pup + 0x44), m_pup[2] = rdf(pup + 0x48), m_pyaw = rdf(pup + 0x1180);
+    }
     uint16_t flags = scene_flags(own);
     if (downed1_own_down()) flags |= CP_SF_DOWN;   /* the own human lies (downed rule, network mode): the partner holds his puppet of him (no pad drive, no position correction) */
     {   /* ep1-solo E11: the own human is held by an enemy (+0xE34 of the grab states): the partner holds his puppet of him (the break-free waggle is no walk) */
@@ -676,6 +772,7 @@ void puppet_frame(void)
             if (!testmode_pad_peek(0, &cur)) memset(&cur, 0, sizeof cur);
         }
         cp_pad pk;
+        m_pad = cur;
         if (p1_tx_step(&g_tx, now, &cur, (uint16_t)(flags & CP_PAD_FLAGS_MASK), &pk)) cs_send_pad(cs, &pk);
         p1_snapshot sn;
         if (snapshot(own, &sn) && !(flags & CP_SF_LOADING)) {
@@ -709,6 +806,8 @@ void puppet_frame(void)
         cp_state rs;
         int r = rp >= 0 ? cs_remote_sample(cs, rp, cs_now(cs), &rs) : CS_SAMPLE_NONE;
         float fy = 0;
+        m_res = r;
+        if (r != CS_SAMPLE_NONE) m_samp = rs;
         if (r == CS_SAMPLE_INTERP || r == CS_SAMPLE_EXTRAP) {
             p1_rx_state(&g_rx, now, 1, rs.pos, rs.yaw, rs.flags, rs.t_ms, rs.epoch);
             p1_rx_face(&g_rx, p1_face_from_state(&rs, &fy), fy);
@@ -727,26 +826,13 @@ void puppet_frame(void)
         r1_log("puppet: the partner's puppet unit %08x is %s", pup, pup_off ? "switched off by the story here: held (no pad replay, no position correction)" : "back in play: the pad replay and the correction run again");
     }
     p1_rx_tick(&g_rx, now, epoch, s1_puppet_hold((uint16_t)(flags & (CP_SF_LOADING | CP_SF_PAUSED | CP_SF_CUTSCENE)), pup_off, CP_SF_CUTSCENE));
-    p1_unit_ops ops = {(void *)(size_t)(1 - role), unit_get, unit_tp};
+    p1_unit_ops ops = {(void *)(size_t)(1 - role), unit_get, unit_tp, unit_past, unit_nudge};
+    g_trail_now = cs ? cs_now(cs) : now;
+    if (pup && !pup_off && g_rx.mode == P1_MODE_RUN && !g_rx.hold_flags && pup == g_trail_unit)
+        p1_trail_push(&g_trail, g_trail_now, rdf(pup + 0x40), rdf(pup + 0x48));
+    else   /* the engine drives the puppet (cutscene, hold, story) or it is another unit: what it did before says nothing about the pad records */
+        p1_trail_reset(&g_trail), g_trail_unit = pup;
     if (pup) p1_correct(&g_rx, now, &g_cc, &ops, &g_last_corr);
-    if (pup && !pup_off && g_cc.glide && g_last_corr.action == P1_C_SOFT) {
-        /* rel036 (Issue #5 claim 3, OFF by default: the engine pulls a plain position write back and the teleport-byte variant was not proven on two PCs): the soft band used to be advice only: nothing was applied and after soft_ms the puppet was teleported. Now every pass moves it a time based step toward the
-         * target (exponential, capped at a walking speed); a puppet that cannot get there (a wall) is still teleported by the soft timeout. */
-        uint32_t dt = g_glide_last ? now - g_glide_last : 16u;
-        float step = p1_glide_step(g_last_corr.err_xz, dt, &g_cc);
-        unsigned gu = unit_by_slot((unsigned)(1 - role));
-        if (step > 0.0f && gu) {
-            wrf(gu + 0x40, rdf(gu + 0x40) + g_last_corr.dir[0] * step);
-            wrf(gu + 0x48, rdf(gu + 0x48) + g_last_corr.dir[1] * step);
-            if (g_glide_mode) {
-                unsigned gmo = rd32(gu + 0xE88);
-                if (gmo) wr8(gmo + 0x2B4, 1);
-            }
-            g_glide_passes++, g_glide_dist += step, g_glide_err_sum += g_last_corr.err_xz;
-        }
-        g_glide_last = now ? now : 1u;
-    } else
-        g_glide_last = 0;
     {   /* rel028c: the heading loop of a world-frame (keyboard / mouse) sender: the puppet's own right stick toward the sender's facing yaw */
         float cur = 0, e = 0;
         int16_t cmd = 0;
@@ -776,6 +862,7 @@ void puppet_frame(void)
         if (cmd) g_face_turns++;
         g_rx.rot_rx = cmd;
     }
+    if (g_meter && cs) meter_row(cs, role, cs_remote_pid(cs), m_own, m_oyaw, &m_pad, m_pup, m_pyaw, m_res, &m_samp);
     if (now - g_last_log > 10000 && g_rx.st.packets) {
         g_last_log = now;
         char b[600];
@@ -791,6 +878,16 @@ int puppet_scene_now(unsigned *flags)
     if (!g_on || !g_roles_bound || GetTickCount() - g_scene_tick > 500u) return 0;
     *flags = g_scene_flags;
     return 1;
+}
+
+/* rel037: 1 = a network game, the roles are bound, this PC's human is the second one (slot 1: the guest, or a host who plays the partner) and he is in plain play: no load / cutscene / pause / menu /
+ * scene, not lying down, not held by an enemy. capture.c then lifts the story's "the partner waits" lock from him as it does for the second human of the split screen: without it the guest could not
+ * walk from the moment the story told the partner to wait, while his copy on the host could. */
+int puppet_net_own_free(void)
+{
+    if (!g_on || g_solo || !g_roles_bound || g_bound_role != 1 || GetTickCount() - g_scene_tick > 500u) return 0;
+    if (g_scene_flags & (CP_SF_LOADING | CP_SF_CUTSCENE | CP_SF_PAUSED | CP_SF_DOWN | CP_SF_HELD)) return 0;
+    return !split_scene_now();
 }
 
 /* the partner's newest flags (CP_SF_*: the pad packet's while the link is live, else a fresh STATE sample's): 1 = valid. For the downed rule (a lost DOWN / DONE is repaired from them). */
@@ -814,7 +911,8 @@ void puppet_install(void)
         p1_rx_init(&g_rx, &g_rxc, (p1_sink){sink_push, NULL, sink_cam_yaw});
         p1_tx_init(&g_tx, &g_txc);
         g_on = 1;
-        if (r1_env("REV1_GLIDE", v, sizeof v) && v[0] == '1') g_cc.glide = 1, r1_log("puppet: the soft correction glide is ON (REV1_GLIDE=1, LAB: not proven live, off by default)");
+        if (r1_env("REV1_GLIDE", v, sizeof v) && (v[0] == '0' || v[0] == '1')) g_cc.glide = v[0] == '1';
+        r1_log("puppet: smooth correction %s (REV1_GLIDE=0/1)", g_cc.glide ? "ON" : "OFF");
         r1_log("puppet: on (default; REV1_PUPPET=0 switches it off): it binds the roles when a network session plays");
     } else
         r1_log("puppet: off (REV1_PUPPET=0)");
@@ -846,7 +944,7 @@ void puppet_cmd(const char *arg, char *out, int size)
         if (g_last_corr.action) snprintf(c, sizeof c, " | last correction: action %d reason %d err %.1f/%.1f", g_last_corr.action, g_last_corr.reason, g_last_corr.err_xz, g_last_corr.err_y);
         {
             size_t n0 = strlen(c);
-            snprintf(c + n0, sizeof c - n0, " | glide %s mode %d: passes %u moved %.0f units (mean error at a pass %.1f)", g_cc.glide ? "on" : "off", g_glide_mode, g_glide_passes, (double)g_glide_dist, g_glide_passes ? (double)(g_glide_err_sum / (float)g_glide_passes) : 0.0);
+            snprintf(c + n0, sizeof c - n0, " | glide %s mode %d: passes %u moved %.0f units (%u left out at this PC's own human, %u in other states)", g_cc.glide ? "on" : "off", g_glide_mode, g_glide_passes, (double)g_glide_dist, g_glide_blocked, g_glide_state);
         }
         {   /* fix024: the keyboard / mouse sender and the puppet camera of world-frame records */
             size_t n = strlen(c);
@@ -1009,10 +1107,17 @@ void puppet_cmd(const char *arg, char *out, int size)
         g_rearm_until = GetTickCount() + 2500, g_rearm_on = 1;
         snprintf(out, (size_t)size, "pad slot %u is native (disconnected) for 2.5 s, then remote again; the game releases Pad[%u] and assigns it anew within ~1-2 s (net pad status: game pads)", g_sink_pad, g_sink_pad);
     } else if (!strcmp(sub, "glide")) {   /* rel036: the soft correction glide in one short line (the status line is cut by the console) */
-        snprintf(out, (size_t)size, "glide %s mode %d tau %.0f ms speed %.0f u/s | passes %u, moved %.1f units, mean error at a pass %.1f | rx %s %s, last correction action %d err %.1f | position samples %u mean %.1f max %.1f, soft ticks %u, tp %u (resume %u flag %u jump %u hard %u soft-timeout %u)",
-                 g_cc.glide ? "ON" : "off", g_glide_mode, (double)g_cc.glide_tau_ms, (double)g_cc.glide_speed, g_glide_passes, (double)g_glide_dist, g_glide_passes ? (double)(g_glide_err_sum / (float)g_glide_passes) : 0.0,
+        snprintf(out, (size_t)size, "glide %s mode %d tau %.0f ms speed %.0f u/s dead %.0f align %d ms | passes %u, moved %.1f units, left out %u, state %u | rx %s %s, last correction action %d err %.1f | position samples %u mean %.1f max %.1f, soft ticks %u, tp %u (resume %u flag %u jump %u hard %u soft-timeout %u)",
+                 g_cc.glide ? "ON" : "off", g_glide_mode, (double)g_cc.glide_tau_ms, (double)g_cc.glide_speed, (double)g_cc.glide_dead, g_cc.align_ms, g_glide_passes, (double)g_glide_dist, g_glide_blocked, g_glide_state,
                  p1_link_name(g_rx.link), p1_mode_name(g_rx.mode), g_last_corr.action, (double)g_last_corr.err_xz, g_rx.st.corr_samples, g_rx.st.corr_samples ? (double)(g_rx.st.err_sum / (float)g_rx.st.corr_samples) : 0.0,
                  (double)g_rx.st.err_max, g_rx.st.soft_ticks, g_rx.st.tp_total, g_rx.st.tp_resume, g_rx.st.tp_flag, g_rx.st.tp_jump, g_rx.st.tp_hard, g_rx.st.tp_soft);
+    } else if (!strcmp(sub, "meter")) {   /* rel037 LAB */
+        if (!rest[0] || !strcmp(rest, "status"))
+            snprintf(out, (size_t)size, "meter %s, %u rows%s%s", g_meter ? "on" : "off", g_meter_rows, g_meter ? " -> " : "", g_meter ? g_meter_path : "");
+        else if (!strcmp(rest, "off"))
+            g_meter_req = 2, snprintf(out, (size_t)size, "meter off (%u rows)", g_meter_rows);
+        else
+            snprintf(g_meter_path, sizeof g_meter_path, "%s", rest), g_meter_req = 1, snprintf(out, (size_t)size, "meter -> %s", g_meter_path);
     } else if (!strcmp(sub, "snap")) {   /* rel028c LAB: the own human and the puppet in one line each */
         unsigned ro = g_bound_role < 0 ? 0 : (unsigned)g_bound_role, own = unit_by_slot(ro), pup = unit_by_slot(1 - ro);
         char a[900] = "-", b[900] = "-";
@@ -1036,7 +1141,7 @@ void puppet_cmd(const char *arg, char *out, int size)
         char k[16] = "";
         int v = 0;
         if (sscanf(rest, "%15s %d", k, &v) != 2) {
-            snprintf(out, (size_t)size, "usage: net pad set keepalive|eps|redundancy|soft|hard|jump|glide|glidemode|glidetau|glidespeed|neutral|ignorepause|keep0|kbskip|unlock|camsrc|frame|kbact|kbface <n>");
+            snprintf(out, (size_t)size, "usage: net pad set keepalive|eps|redundancy|soft|hard|jump|glide|glidemode|glidetau|glidespeed|glidedead|align|neutral|ignorepause|keep0|kbskip|unlock|camsrc|frame|kbact|kbface <n>");
             return;
         }
         if (!strcmp(k, "keepalive")) g_txc.keepalive_ms = v, g_tx.cfg.keepalive_ms = v;
@@ -1049,6 +1154,8 @@ void puppet_cmd(const char *arg, char *out, int size)
         else if (!strcmp(k, "glidemode")) g_glide_mode = v != 0;
         else if (!strcmp(k, "glidetau")) g_cc.glide_tau_ms = (float)v;
         else if (!strcmp(k, "glidespeed")) g_cc.glide_speed = (float)v;
+        else if (!strcmp(k, "glidedead")) g_cc.glide_dead = (float)v;
+        else if (!strcmp(k, "align")) g_cc.align_ms = v < 0 ? 0 : v > 500 ? 500 : v;
         else if (!strcmp(k, "neutral")) g_rxc.neutral_ms = v, g_rx.cfg.neutral_ms = v;
         else if (!strcmp(k, "ignorepause")) g_ignorepause = v != 0;
         else if (!strcmp(k, "kbact")) g_kb_actions = v != 0;   /* fix024 LAB: the reload / knife / weapon pulses of a keyboard / mouse sender */

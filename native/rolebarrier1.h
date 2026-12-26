@@ -590,5 +590,7 @@ int rolebarrier_shielded(void);
 /* fix021: 1 = this PC reported LOAD_DONE for the session epoch `epoch` (its level is up in the usual order; world1_game.c wgate1.h); logic thread */
 int rolebarrier_loaded_epoch(unsigned epoch);
 void rolebarrier_shield_drop(int pchit);   /* the glue of a dropped blow counts it here (world1_game.c: 0 = ApplyHit on the host, 1 = a PCHIT on the client) */
+/* 0.3.7: the section the running area belongs to (0x91EESS00; 0 = none: a title card, loading, not readable), *title = 1 on the title screen. Session or not. */
+unsigned rolebarrier_section(int *title);
 
 #endif

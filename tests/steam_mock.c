@@ -45,6 +45,7 @@ typedef struct {
     int type, max;
     uint64_t owner;
     uint64_t members[8];
+    uint32_t join_t[8];   /* rel037: when each member entered (mock time), for the member list lag */
     int n;
     char k[MD][32], v[MD][96];
     int nd;
@@ -60,6 +61,7 @@ static struct {
     uint32_t rng;
     int implicit;
     int n_lobbies;
+    int member_lag;   /* rel037: ms until the OTHERS see a new member in the lobby's member list (live inv37b: 28 s) */
 } W;
 
 void mock_reset(void)
@@ -103,6 +105,7 @@ void mock_set_faults(int loss, int dup, int reorder, int delay, int jitter, uint
     if (seed) W.rng = seed;
 }
 void mock_set_implicit_accept(int on) { W.implicit = on; }
+void mock_set_member_lag(int ms) { W.member_lag = ms; }
 void mock_set_init_fail(mock_user *u, const char *why) { snprintf(u->init_fail, sizeof u->init_fail, "%s", why ? why : ""); }
 
 static mock_user *U(void *c) { return (mock_user *)c; }
@@ -203,6 +206,7 @@ static int m_lobby_join(void *c, uint64_t id)
     }
     e.result = resp;
     if (resp == 1 && l && !is_member(l, u->id)) {
+        l->join_t[l->n] = W.now;
         l->members[l->n++] = u->id;
         notify_members(l, u->id);
     }
@@ -217,7 +221,8 @@ static void m_lobby_leave(void *c, uint64_t id)
     if (!l) return;
     for (int i = 0; i < l->n; i++)
         if (l->members[i] == u->id) {
-            l->members[i] = l->members[--l->n];
+            --l->n;
+            l->members[i] = l->members[l->n], l->join_t[i] = l->join_t[l->n];
             break;
         }
     if (l->n == 0) { l->used = 0; return; }
@@ -272,8 +277,23 @@ static int m_lobby_get(void *c, uint64_t id, const char *k, char *out, size_t si
     return 0;
 }
 static uint64_t m_lobby_owner(void *c, uint64_t id) { mlobby *l = lobby_of(id); return l && visible(U(c), l) ? l->owner : 0; }
-static int m_lobby_count(void *c, uint64_t id) { mlobby *l = lobby_of(id); return l && visible(U(c), l) ? l->n : 0; }
-static uint64_t m_lobby_member(void *c, uint64_t id, int i) { mlobby *l = lobby_of(id); return l && is_member(l, U(c)->id) && i >= 0 && i < l->n ? l->members[i] : 0; }
+/* the i-th member that observer `me` can see now (himself always; the others after W.member_lag); 0 = no more */
+static uint64_t seen_member(mlobby *l, uint64_t me, int i)
+{
+    for (int k = 0; k < l->n; k++)
+        if (l->members[k] == me || (int32_t)(W.now - l->join_t[k]) >= W.member_lag)
+            if (i-- == 0) return l->members[k];
+    return 0;
+}
+static int m_lobby_count(void *c, uint64_t id)
+{
+    mlobby *l = lobby_of(id);
+    int n = 0;
+    if (!l || !visible(U(c), l)) return 0;
+    while (seen_member(l, U(c)->id, n)) n++;
+    return n;
+}
+static uint64_t m_lobby_member(void *c, uint64_t id, int i) { mlobby *l = lobby_of(id); return l && is_member(l, U(c)->id) && i >= 0 ? seen_member(l, U(c)->id, i) : 0; }
 static int m_lobby_limit(void *c, uint64_t id) { mlobby *l = lobby_of(id); return l && visible(U(c), l) ? l->max : 0; }
 static int m_lobby_invite(void *c, uint64_t id, uint64_t user)
 {

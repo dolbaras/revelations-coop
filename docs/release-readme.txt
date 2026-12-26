@@ -51,7 +51,19 @@ What it does
   Both PCs need the same version of the mod: another version is refused and the lobby says so.
 - Raid mode and the game's own online play are never touched by this mod.
 
-New in 0.3.6 (the details, the proof level of each item and what was NOT verified are in the release notes on GitHub; everything below was checked in the lab with virtual gamepads, not by people)
+New in 0.3.7 (the details, the proof level of each item and what was NOT verified are in the release notes on GitHub; everything below was checked in the lab with virtual gamepads, not by people)
+Network game
+- The guest could not walk after the story told the partner to wait (Episode 1-3 is one such place): he stood until the story released him, while the host saw him walk and get pulled back. The mod now lifts that lock on the guest's PC too, as it did in split screen. Proven on two PCs.
+- The partner's position is corrected smoothly (on by default): every error above 4 units is closed by a small shift each frame instead of nothing below 40 units and a teleport above that. Two PCs, 10 minutes per mode, both walking: mean error 28.3 -> 6.8 units (the host's copy) and 25.6 -> 3.4 (the guest's copy), teleports per minute 4.7 -> 1.1 and 2.8 -> 0. When the network stalls for seconds the copy still jumps. REV1_GLIDE=0 turns the correction off. Not verified: a keyboard / mouse partner, combat, other rooms.
+- The partner's input was ignored (teleports, long delay) in a second session without restarting the game: fixed.
+- The room did not open after 'Join game' / an invite when the game needed more than 30 s to reach the main menu: fixed.
+- The Steam hint of the lobby no longer runs over the Player 1 card.
+- Steam 'Join game' was checked on two accounts with the game running and closed: join, Ready, New Game, both players move. One join of seven got no answer (joining again worked; cause unknown).
+Episode Select
+- With the equipment 'default (New Game)', your own character started Episodes 4, 5, 7, 8, 9 and 11 with no gun and no knife (in split screen, the first player). In the first section of such a start he now gets the partner's guns, a knife and the normal starting ammunition. Nowhere else: not after New Game, Continue or Load Game, not in later sections, and the story parts without weapons stay as they are. Episode 12 is not changed: it still starts without weapons with this equipment (its first part is under water).
+Protocol: unchanged (version 5); both PCs need 0.3.7.
+
+Earlier, new in 0.3.6 (the details, the proof level of each item and what was NOT verified are in the release notes on GitHub; everything below was checked in the lab with virtual gamepads, not by people)
 Crash fix
 - Episode 3-1, the crash after the Hunk part (a tester's log: the game's own check 'value->prev == 0' in system/utility/list.h failed while Hunk was parked and the partner was taken again): every human keeps a list of the enemies near him, and the game empties that list only while the human is controlled in the normal way. When the mod gave a human back to the story (Hunk's solo part, the partner switched off for it) the list stayed full; the human that was taken over later met an enemy that was still linked into the old list and the game stopped. The mod now empties the list with the game's own function before the human is given back, and refuses to link an enemy that is already linked (the game then goes on instead of stopping). Proven in the lab with the game's own insert call made by hand: before the fix the same sequence ends in the tester's assertion, after it the lists are emptied and nothing stops.
 Timing bug of the mod itself (Issue #4, the Screwdriver comment of Issue #3, the Steam join)
@@ -174,7 +186,7 @@ Install
    "Resident Evil Revelations Co-op" shortcut (desktop, Start menu). Start the game with that shortcut (it starts it through Steam): it also installs a newer version of the
    mod from GitHub first, if there is one (no internet: the game starts as it is). A new version is installed only when its download matches the checksum GitHub gives for it.
 3. In the main menu choose "Campaign", then "Co-Op Play" (below the stock entries of the Campaign menu) to open the co-op lobby (the row below it, "Episode Select", opens the Campaign Lobby: choose the episode, swap the two characters with Y, press Ready, and the story starts in co-op); F6 (keyboard) or BACK (gamepad) open it from any page of the title menu too.
-If you had an older version (0.0.1, 0.0.2, 0.1.0, 0.2.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4, 0.2.5, 0.2.6, 0.2.7, 0.2.8, 0.2.9, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.3.4 or 0.3.5): the shortcut updates it to this version by itself at the next start. Different versions do not play together (for example 0.3.5 and 0.3.6): the lobby refuses the other version and says so.
+If you had an older version (0.0.1, 0.0.2, 0.1.0, 0.2.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4, 0.2.5, 0.2.6, 0.2.7, 0.2.8, 0.2.9, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.3.4, 0.3.5 or 0.3.6): the shortcut updates it to this version by itself at the next start. Different versions do not play together (for example 0.3.6 and 0.3.7): the lobby refuses the other version and says so.
 
 Network play: Steam friends or IP address
 - "Steam friends": the host starts hosting, the friend joins from the Steam friends list ("Join Game") or from the host's invite. No address and no port forwarding are needed.

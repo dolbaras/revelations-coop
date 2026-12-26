@@ -200,6 +200,15 @@ static int run_lk(int argc, char **argv, int host)
     DWORD stage_t = GetTickCount(), play_t0 = 0, load_t = 0, last_state = 0, ready_t = 0;
     int exit_code = 0, ready_sent = 0, loads_done = 0, in_load = 0, own_begun = 0, samples = 0;
     unsigned seen_epoch = 0;
+    /* rel037 LAB: --echo x,y,z = the partner is a mirror of the other side: his pad records come back to him, and his STATE comes back moved by the offset. The game's puppet then walks
+     * beside its own human on the same input, through the real session (and netem), so the replay error can be measured with one game instance. */
+    float ex = 0, ey = 0, ez = 0;
+    const char *echo_arg = arg_str(argc, argv, "--echo", "");
+    int echo = echo_arg[0] != 0 && sscanf(echo_arg, "%f,%f,%f", &ex, &ey, &ez) == 3;
+    cp_state pend;
+    memset(&pend, 0, sizeof pend);
+    int has_pend = 0, have_echo = 0;
+    unsigned last_echo_seq = 0, echo_pads = 0, echo_states = 0;
     while (stage != S_DONE) {
         lk_poll(k);
         DWORD now = GetTickCount();
@@ -242,7 +251,7 @@ static int run_lk(int argc, char **argv, int host)
                 break;
             }
         } else if (stage == S_PLAY) {
-            if (now - last_state >= 50) {
+            if (!echo && now - last_state >= 50) {
                 last_state = now;
                 cp_state ps = path_state(cs_pid(lk_session(k)), cs_now(lk_session(k)));
                 cs_submit_state(lk_session(k), &ps);
@@ -250,7 +259,21 @@ static int run_lk(int argc, char **argv, int host)
             int rp = cs_remote_pid(lk_session(k));
             cp_state out;
             if (rp >= 0 && cs_remote_sample(lk_session(k), rp, cs_now(lk_session(k)), &out) != CS_SAMPLE_NONE) samples++;
-            if (pad_on) {
+            if (echo) {
+                cs_t *s = lk_session(k);
+                cp_pad pk;
+                while (cs_recv_pad(s, &pk))
+                    if ((int)pk.pid == rp && cs_send_pad(s, &pk)) echo_pads++;
+                cp_state in_st;
+                uint32_t rx_ms;
+                int32_t off_ms;
+                if (rp >= 0 && cs_remote_newest(s, rp, &in_st, &rx_ms, &off_ms) && (!have_echo || in_st.seq != last_echo_seq)) {
+                    last_echo_seq = in_st.seq, have_echo = 1;
+                    pend = in_st, pend.pos[0] += ex, pend.pos[1] += ey, pend.pos[2] += ez, has_pend = 1;
+                }
+                if (has_pend && cs_submit_state(s, &pend)) has_pend = 0, echo_states++;   /* the session's 45 ms gate: kept for the next pass, not dropped */
+            }
+            if (pad_on && !echo) {
                 DWORD tn = timeGetTime();   /* 1 ms clock (timeBeginPeriod in main): GetTickCount ticks every 15.6 ms */
                 double tp = (now - play_at) / 1000.0;
                 int silent = silent_at >= 0 && tp >= silent_at && tp < silent_at + silent_for;
@@ -291,7 +314,8 @@ static int run_lk(int argc, char **argv, int host)
                in.role == 0 ? "lead" : in.role == 1 ? "partner" : "?", in.remote_role == 0 ? "lead" : in.remote_role == 1 ? "partner" : "-", in.host, in.started, in.set.episode, in.set.difficulty, in.set.flags,
                (unsigned)in.set.area_id, (unsigned)in.set.seed, in.phase, in.epoch, in.gos, in.last_go_epoch, in.load_begins, loads_done, samples, in.peer_name);
     }
-    if (exit_code == 0 && pad_on) {
+    if (exit_code == 0 && echo) printf("ECHO {\"pads\":%u,\"states\":%u}\n", echo_pads, echo_states);
+    if (exit_code == 0 && pad_on && !echo) {
         uint32_t ptx = 0, prx = 0, pdrop = 0;
         cs_pad_stats(lk_session(k), &ptx, &prx, &pdrop);
         printf("PAD {\"tx_packets\":%u,\"tx_records\":%u,\"keepalives\":%u,\"session_tx\":%u,\"session_rx\":%u,\"session_drop\":%u,\"rx_records\":%u,\"lost\":%u,\"late\":%u,\"repeats\":%u,\"wrong_epoch\":%u,"

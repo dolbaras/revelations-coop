@@ -19,7 +19,7 @@
 #define HB_INTERVAL_MS 500
 #define HELLO_DEADLINE_MS 5000
 #define JOIN_DEADLINE_MS 10000
-#define JOIN_DEADLINE_STEAM_MS 30000   /* lobby search + JoinLobby + Steam relay setup take longer than a UDP connect */
+#define JOIN_DEADLINE_STEAM_MS 70000   /* lobby search + JoinLobby + Steam relay setup take longer than a UDP connect; above the transport's own 60 s so that its reason is reported (rel037, inv37b) */
 /* Stage 6i: 300 s. The first limit (120 s) was shorter than the slowest test PC's story load (the N100 needs ~150 s for a chapter demo plus the area,
  * and a player's old disk can be slower still): the host opened the barrier 30 s early and ran the opening scene alone. A hung game still ends the wait. */
 #define BARRIER_TIMEOUT_MS 300000
@@ -60,6 +60,8 @@ typedef struct {
     int have_hb;
     float srtt;
     int have_rtt;
+    /* rel037: the partner's clock against ours from the heartbeat echo (NTP style): partner = ours + clk_off, taken from the round trip with the smallest time of the last 30 s */
+    int have_clk; int32_t clk_off; int clk_rtt; uint32_t clk_at;
     uint32_t n_rx, n_dup, n_old, n_stale, n_gap;
     rstate rs;
     uint32_t heard;        /* session clock of the last message of any kind from this player (the host watches its clients, a client its host) */
@@ -356,6 +358,29 @@ int cs_remote_sample(cs_t *s, int pid, uint32_t now_ms, cp_state *out)
     }
     LeaveCriticalSection(&s->lock);
     return res;
+}
+
+/* rel037 (lab meter): the newest raw state sample of a player, its arrival time, and the difference (local - sender) the interpolation uses now */
+int cs_remote_newest(cs_t *s, int pid, cp_state *out, uint32_t *rx_ms, int32_t *off_ms)
+{
+    int ok = 0;
+    EnterCriticalSection(&s->lock);
+    if (pid >= 0 && pid < CP_MAX_PLAYERS && s->pl[pid].used && s->pl[pid].rs.count > 0) {
+        const rstate *r = &s->pl[pid].rs;
+        const rsample *n = rs_at(r, 0);
+        *out = n->s, *rx_ms = n->rx, *off_ms = (int32_t)(r->off_ref + (uint32_t)(int32_t)lround(r->off_rel));
+        ok = 1;
+    }
+    LeaveCriticalSection(&s->lock);
+    return ok;
+}
+int cs_clock_offset(cs_t *s, int pid, int32_t *off_ms, int *rtt_ms)
+{
+    int ok = 0;
+    EnterCriticalSection(&s->lock);
+    if (pid >= 0 && pid < CP_MAX_PLAYERS && s->pl[pid].used && s->pl[pid].have_clk) *off_ms = s->pl[pid].clk_off, *rtt_ms = s->pl[pid].clk_rtt, ok = 1;
+    LeaveCriticalSection(&s->lock);
+    return ok;
 }
 
 /* ---------------------------------------------------------------- lifecycle */
@@ -672,6 +697,8 @@ static void handle_heartbeat(cs_t *s, int from_pid, const cp_heartbeat *h)
     if (h->echo_t_ms) {
         int32_t rtt = (int32_t)(now - h->echo_t_ms - h->echo_dwell_ms);
         if (rtt >= 0 && rtt < 20000) {
+            if (!p->have_clk || rtt <= p->clk_rtt || now - p->clk_at > 30000u)
+                p->clk_off = (int32_t)(h->t_ms - now + (uint32_t)(rtt / 2)), p->clk_rtt = rtt, p->clk_at = now, p->have_clk = 1;
             p->srtt = p->have_rtt ? p->srtt * 0.8f + (float)rtt * 0.2f : (float)rtt;
             p->have_rtt = 1;
         }

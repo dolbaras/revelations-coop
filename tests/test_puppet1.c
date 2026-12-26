@@ -471,6 +471,60 @@ static void test_deadman_and_holds(void)
     CHECK(sink.bad_order == 0);
 }
 
+/* rel037: a second co-op session in the same game run starts at epoch 1 again and the sender numbers its pad records from 0 again: the receiver must take them (lab 2026-12-23: all of them were counted late) */
+static void test_new_numbering(void)
+{
+    printf("-- the sender's numbering starts again in the same epoch number\n");
+    p1_tx tx;
+    p1_tx_init(&tx, NULL);
+    Sink sink;
+    memset(&sink, 0, sizeof sink);
+    p1_sink sk = {sink_push, &sink};
+    p1_rx rx;
+    p1_rx_init(&rx, NULL, sk);
+    cp_pad_rec cur;
+    cp_pad p;
+    uint32_t now = 100;
+    for (int i = 0; i < 2000; i++, now += 16) {
+        make_pad(&cur, i, now);
+        if (p1_tx_step(&tx, now, &cur, 0, &p)) p.epoch = 1, p1_rx_packet(&rx, now, &p, 1);
+        p1_rx_tick(&rx, now, 1, 0);
+    }
+    uint32_t rec0 = rx.st.records;
+    CHECK(rec0 > 100);
+    /* the other side left and came back: a fresh sender; this receiver was not told */
+    p1_tx_restart(&tx);
+    now += 5000;
+    for (int i = 0; i < 300; i++, now += 16) {
+        make_pad(&cur, i, now);
+        if (p1_tx_step(&tx, now, &cur, 0, &p)) p.epoch = 1, p1_rx_packet(&rx, now, &p, 1);
+        p1_rx_tick(&rx, now, 1, 0);
+    }
+    CHECK(rx.st.records > rec0 + 20);   /* the old receiver: not one */
+    /* this side was told (the roles were bound again): the first packet is taken at once */
+    rec0 = rx.st.records;
+    p1_tx_restart(&tx);
+    p1_rx_restart(&rx);
+    now += 16;
+    memset(&cur, 0, sizeof cur), cur.buttons = 0x1000;
+    CHECK(p1_tx_step(&tx, now, &cur, 0, &p));
+    p.epoch = 1, p1_rx_packet(&rx, now, &p, 1);
+    p1_rx_tick(&rx, now, 1, 0);
+    CHECK(rx.st.records == rec0 + 1 && sink.rec[sink.n - 1].buttons == 0x1000 && rx.need_tp);
+    /* an old packet that only arrives late (reordering) is still dropped */
+    cp_pad old = p;
+    for (int i = 0; i < 40; i++, now += 16) {
+        make_pad(&cur, i, now);
+        if (p1_tx_step(&tx, now, &cur, 0, &p)) p.epoch = 1, p1_rx_packet(&rx, now, &p, 1);
+    }
+    uint32_t late0 = rx.st.late, rec1 = rx.st.records;
+    p1_rx_packet(&rx, now, &old, 1);
+    CHECK(rx.st.late == late0 + 1 && rx.st.records == rec1);
+    now += 3000;   /* even after seconds without a new record: an old packet carries an old sender time */
+    p1_rx_packet(&rx, now, &old, 1);
+    CHECK(rx.st.late == late0 + 2 && rx.st.records == rec1);
+}
+
 static void test_wrap(void)
 {
     printf("-- sequence wrap over 65535 with losses\n");
@@ -499,6 +553,89 @@ static void test_wrap(void)
         last = sink.rec[i].lx;
     }
     CHECK(tx.seq < 1000 && order_bad == 0 && rx.st.records > 250);   /* passed 65535 -> small numbers */
+}
+
+/* rel037: the whole correction on a model of the two machines. The sender walks legs with stops; his position goes out every 50 ms and is shown 100 ms late with 8 ms of link; the pad record goes out on
+ * change. The puppet replays the pad (speed and heading a little off, as in the game). Stock: the error is left inside the soft band. Smooth: measured at matched times and closed. */
+typedef struct { float x, z; p1_trail tr; uint32_t now; int nudges; } SUnit;
+static int su_get(void *u, float pos[3], float *yaw) { SUnit *s = u; pos[0] = s->x, pos[1] = 5.0f, pos[2] = s->z, *yaw = 0; return 1; }
+static int su_tp(void *u, const float pos[3], float yaw) { SUnit *s = u; (void)yaw; s->x = pos[0], s->z = pos[2], p1_trail_reset(&s->tr); return 1; }
+static int su_past(void *u, int ms, float xz[2]) { SUnit *s = u; return p1_trail_at(&s->tr, s->now - (uint32_t)ms, xz); }
+static void su_nudge(void *u, float dx, float dz) { SUnit *s = u; s->x += dx, s->z += dz, p1_trail_shift(&s->tr, dx, dz); s->nudges++; }
+typedef struct { float rest_err_end, rest_err_max, move_err_mean; unsigned tps, soft, nudges; } SimRes;
+static SimRes sim_run(int smooth, float speed_factor, float head_err_deg, int seconds)
+{
+    static float hx[40000], hz[40000];   /* sender history per ms / 16 */
+    Sink sk;
+    memset(&sk, 0, sizeof sk);
+    p1_rx r;
+    p1_rx_init(&r, NULL, (p1_sink){sink_push, &sk});
+    p1_corr_cfg c;
+    p1_corr_defaults(&c);
+    c.glide = smooth;
+    SUnit u;
+    memset(&u, 0, sizeof u);
+    u.x = 1000, u.z = 1000;
+    float sx = 1000, sz = 1000, ux = 0, uz = 0, pvx = 0, pvz = 0;
+    uint16_t seq = 0;
+    SimRes res = {0, 0, 0, 0, 0, 0};
+    double msum = 0;
+    int mn = 0, step = 0;
+    p1_unit_ops ops = {&u, su_get, su_tp, su_past, su_nudge};
+    for (uint32_t t = 16; t < (uint32_t)seconds * 1000u; t += 16, step++) {
+        uint32_t phase = (t / 1000u) % 10u, leg = (t / 10000u) % 4u;
+        float nx = 0, nz = 0;
+        if (phase < 6) nx = leg == 0 ? 1.0f : leg == 2 ? -1.0f : 0.0f, nz = leg == 1 ? 1.0f : leg == 3 ? -1.0f : 0.0f;   /* 6 s walk, 4 s rest */
+        sx += nx * 200.0f * 0.016f, sz += nz * 200.0f * 0.016f;
+        hx[step % 40000] = sx, hz[step % 40000] = sz;
+        /* the pad record: the direction, 8 ms late (the next pass) */
+        cp_pad pk;
+        memset(&pk, 0, sizeof pk);
+        pk.count = 1, pk.seq = ++seq, pk.epoch = 1, pk.t_ms = t;
+        pk.rec[0].lx = (int16_t)(pvx * 30000), pk.rec[0].ly = (int16_t)(pvz * 30000);
+        pvx = nx, pvz = nz;
+        p1_rx_packet(&r, t, &pk, 1);
+        p1_rx_tick(&r, t, 1, 0);
+        /* the puppet moves by the record applied, a little faster and a little turned */
+        {
+            const cp_pad_rec *rec = &sk.rec[sk.n > 0 ? sk.n - 1 : 0];
+            float a = head_err_deg * 0.01745329f, mx = (float)rec->lx / 30000.0f, mz = (float)rec->ly / 30000.0f;
+            ux = mx * cosf(a) - mz * sinf(a), uz = mx * sinf(a) + mz * cosf(a);
+            u.x += ux * 200.0f * speed_factor * 0.016f, u.z += uz * 200.0f * speed_factor * 0.016f;
+        }
+        if (sk.n > 19000) sk.n = 0;
+        /* the sample of the sender as it was 112 ms ago (7 passes) */
+        int back = step >= 7 ? step - 7 : 0;
+        float tp[3] = {hx[back % 40000], 5.0f, hz[back % 40000]};
+        p1_rx_state(&r, t, 1, tp, 0, 0, t, 1);
+        r.need_tp = 0;
+        u.now = t;
+        p1_trail_push(&u.tr, t, u.x, u.z);
+        p1_corr_result cr;
+        p1_correct(&r, t, &c, &ops, &cr);
+        float e = sqrtf((sx - u.x) * (sx - u.x) + (sz - u.z) * (sz - u.z));
+        if (phase >= 9) {   /* the last second of a rest */
+            if (e > res.rest_err_max) res.rest_err_max = e;
+            res.rest_err_end = e;
+        }
+        if (phase >= 1 && phase < 6) msum += sqrtf((hx[(step >= 6 ? step - 6 : 0) % 40000] - u.x) * (hx[(step >= 6 ? step - 6 : 0) % 40000] - u.x) + (hz[(step >= 6 ? step - 6 : 0) % 40000] - u.z) * (hz[(step >= 6 ? step - 6 : 0) % 40000] - u.z)), mn++;
+    }
+    res.move_err_mean = mn ? (float)(msum / mn) : 0;
+    res.tps = r.st.tp_total, res.soft = r.st.soft_ticks, res.nudges = r.st.nudges;
+    return res;
+}
+static void test_smooth_correction(void)
+{
+    printf("-- rel037: stock against the smooth correction on a model of the two machines\n");
+    for (int k = 0; k < 3; k++) {
+        float sf = k == 0 ? 1.0f : k == 1 ? 1.02f : 0.97f, he = k == 0 ? 3.0f : k == 1 ? -4.0f : 6.0f;
+        SimRes a = sim_run(0, sf, he, 600), b = sim_run(1, sf, he, 600);
+        printf("   speed x%.2f heading %+.0f deg, 600 s: stock rest error max %.1f (teleports %u, soft ticks %u) | smooth rest error max %.1f (teleports %u, shifts %u) | moving %.1f / %.1f\n", (double)sf, (double)he, (double)a.rest_err_max,
+               a.tps, a.soft, (double)b.rest_err_max, b.tps, b.nudges, (double)a.move_err_mean, (double)b.move_err_mean);
+        CHECK(k == 2 || a.rest_err_max > 20.0f);   /* (the third case: stock teleports it away each leg) */
+        CHECK(b.rest_err_max <= 8.0f && b.tps == 0);
+        CHECK(b.move_err_mean < a.move_err_mean);
+    }
 }
 
 static void test_correction(void)
@@ -556,57 +693,42 @@ static void test_correction(void)
     {
         p1_corr_cfg g;
         p1_corr_defaults(&g);
-        CHECK(g.glide == 0);   /* off by default (not proven live) */
+        CHECK(g.glide == 1);   /* rel037: on by default (two-PC proof: mm1pair-20261224-013745-m37h) */
         CHECK(p1_glide_step(0.0f, 16, &g) == 0.0f && p1_glide_step(100.0f, 0, &g) == 0.0f);
         float a = p1_glide_step(100.0f, 16, &g), b = p1_glide_step(100.0f, 32, &g);
-        CHECK(a > 3.0f && a < 6.0f && b > a * 1.8f && b < a * 2.1f);   /* ~ 100 * (1 - exp(-16 / 350)) = 4.5: two passes of 16 ms ~ one of 32 ms */
-        CHECK(p1_glide_step(100.0f, 100, &g) <= 32.1f);   /* the cap 320 u/s * 0.1 s */
+        CHECK(a > 2.0f && a < 2.5f && b > a * 1.8f && b < a * 2.1f);   /* the cap 150 u/s * 16 ms = 2.4: two passes of 16 ms ~ one of 32 ms */
+        CHECK(p1_glide_step(100.0f, 100, &g) <= 15.1f);   /* the cap 150 u/s * 0.1 s */
         CHECK(p1_glide_step(100.0f, 5000, &g) == p1_glide_step(100.0f, 100, &g));   /* a stall is one 100 ms step */
         CHECK(p1_glide_step(1.0f, 100, &g) <= 1.0f);
         /* a 190 unit error shrinks below 20 within ~1.2 s of 16 ms passes and never overshoots */
         float err = 90.0f;
         int ms = 0;
         while (err > 20.0f && ms < 3000) err -= p1_glide_step(err, 16, &g), ms += 16;
-        CHECK(err > 0.0f && ms < 1500);
+        CHECK(err > 0.0f && ms < 1500);   /* about 0.5 s at the cap, then the exponential tail */
         /* time based: the same error needs about the same time with 8 ms passes */
         float e2 = 90.0f;
         int ms2 = 0;
         while (e2 > 20.0f && ms2 < 3000) e2 -= p1_glide_step(e2, 8, &g), ms2 += 8;
         CHECK(abs(ms2 - ms) < 80);
     }
-    /* rel036: the soft state holds down to half of the band while the glide is on (the glide ends close to the target); with glide 0 the old edge */
-    for (int gl = 1; gl >= 0; gl--) {
-        p1_rx r3;
-        p1_rx_init(&r3, NULL, sk);
-        Unit u3;
-        memset(&u3, 0, sizeof u3);
-        u3.exists = 1, u3.pos[0] = 100, u3.pos[1] = 5, u3.pos[2] = 100;
-        p1_unit_ops ops3 = {&u3, u_get, u_tp};
-        p1_corr_cfg c3;
-        p1_corr_defaults(&c3);
-        c3.glide = gl;   /* explicit: the default is off */
-        float t3[3] = {100 + 60, 5, 100};
-        uint32_t n3 = 5000;
-        cp_pad q;
-        memset(&q, 0, sizeof q);
-        q.count = 1, q.seq = 1, q.epoch = 1;
-        p1_rx_packet(&r3, n3, &q, 1);
-        p1_rx_tick(&r3, n3, 1, 0);
-        p1_rx_state(&r3, n3, 1, t3, 0, 0, n3, 1);
-        r3.need_tp = 0;
-        CHECK(p1_correct(&r3, n3, &c3, &ops3, &res) == P1_C_SOFT);   /* 60 >= soft 40 */
-        n3 += 50;
-        u3.pos[0] = 130;   /* the glide brought it to a 30 unit error: inside the lower half of the band */
-        p1_rx_state(&r3, n3, 1, t3, 0, 0, n3, 1);
-        p1_rx_tick(&r3, n3, 1, 0);
-        int a3 = p1_correct(&r3, n3, &c3, &ops3, &res);
-        CHECK(gl ? a3 == P1_C_SOFT : a3 == P1_C_NONE);
-        n3 += 50;
-        u3.pos[0] = 145;   /* 15: below half of the band: done in both modes */
-        p1_rx_state(&r3, n3, 1, t3, 0, 0, n3, 1);
-        p1_rx_tick(&r3, n3, 1, 0);
-        CHECK(p1_correct(&r3, n3, &c3, &ops3, &res) == P1_C_NONE && !r3.soft_on);
+    /* rel037: the trail - interpolation, the newest, too old, the shift */
+    {
+        p1_trail tr;
+        float xz[2];
+        p1_trail_reset(&tr);
+        CHECK(!p1_trail_at(&tr, 100, xz));
+        for (int i = 0; i < 100; i++) p1_trail_push(&tr, 1000u + 16u * (unsigned)i, 10.0f * (float)i, -5.0f * (float)i);
+        CHECK(p1_trail_at(&tr, 1000u + 16u * 90u + 8u, xz) && fabsf(xz[0] - 905.0f) < 0.01f && fabsf(xz[1] + 452.5f) < 0.01f);
+        CHECK(p1_trail_at(&tr, 999999u, xz) && xz[0] == 990.0f);
+        CHECK(!p1_trail_at(&tr, 1000u + 16u * 10u, xz));   /* older than the 64 kept entries */
+        p1_trail_push(&tr, 1000u + 16u * 99u, 1000.0f, 0.0f);   /* the same tick: replaced */
+        CHECK(p1_trail_at(&tr, 1000u + 16u * 99u, xz) && xz[0] == 1000.0f);
+        p1_trail_shift(&tr, 2.0f, 3.0f);
+        CHECK(p1_trail_at(&tr, 1000u + 16u * 90u, xz) && fabsf(xz[0] - 902.0f) < 0.01f && fabsf(xz[1] + 447.0f) < 0.01f);
+        p1_trail_push(&tr, 500u, 1.0f, 1.0f);   /* the clock went back: a new history */
+        CHECK(tr.n == 1);
     }
+    test_smooth_correction();
     /* hard error: teleport; the rate limit holds a second one back; a jump overrides after 250 ms */
     tgt[0] = 190 + 250;
     now += 1000;
@@ -844,6 +966,7 @@ int main(void)
     run_profile("harsh", 40, 20, 20, 80, 60, 0.80);
     test_deadman_and_holds();
     test_wrap();
+    test_new_numbering();
     test_correction();
     test_state_fill();
     /* round 2: keep0 - automatic: on for solo or without a real pad on user 0, off as soon as a real pad is there (plugged in after the bind) */

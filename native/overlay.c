@@ -1212,7 +1212,10 @@ static void draw_lobby(const ov_scene *sc)
         }
         DWORD col = r->kind == L1V_GREY ? (sel ? 0x86A3A7 : C_GREY) : r->kind == L1V_INFO ? C_INFO : sel ? C_HI : C_ITEM;
         g_glow_strength = 0.6f;
-        text(r->label, lx, y, axis - 24 - lx, rh, 31, 0, 0xFF000000 | col, TA_RIGHT_, 0.07f, TF_UP | (sel ? TF_GLOW : 0));
+        if (r->kind == L1V_INFO && !r->value[0])   /* rel037: a note (the Steam hint) is one line over the whole row: in the label column it ran over the Player 1 card */
+            text(r->label, lx, y, lw, rh, 24, 0, 0xFF000000 | col, TA_CENTER_, 0.02f, 0);
+        else
+            text(r->label, lx, y, axis - 24 - lx, rh, 31, 0, 0xFF000000 | col, TA_RIGHT_, 0.07f, TF_UP | (sel ? TF_GLOW : 0));
         if (r->value[0]) draw_value(r, sel, axis + 24, y, rh, lx + lw - axis - 24);
         if (g_hit_n < L1_ROWS) g_hit[g_hit_n].x = (int)lx, g_hit[g_hit_n].y = (int)y, g_hit[g_hit_n].w = (int)lw, g_hit[g_hit_n].h = (int)rh, g_hit_n++;
     }

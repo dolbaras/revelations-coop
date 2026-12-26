@@ -108,6 +108,8 @@ typedef struct {
     /* link / hold */
     uint32_t last_rx;       /* local time of the last accepted packet */
     int have_rx;
+    uint32_t last_new;      /* rel037: local time of the last packet that brought a new record */
+    uint32_t last_new_t;    /* rel037: ... and that packet's sender time */
     int alive;              /* a packet arrived since the last tick (a keepalive refreshes the sink: the capture module's own timeout must not zero a held stick) */
     uint16_t pkt_flags;     /* flags of the newest packet */
     uint16_t state_flags;   /* flags of the newest STATE sample */
@@ -121,6 +123,7 @@ typedef struct {
     p1_target tgt;
     uint32_t tele_stamp; int have_tele_stamp; int tele_pending;
     uint32_t soft_since; int soft_on;
+    uint32_t nudge_t; int nudge_run;     /* rel037: the pass of the last smooth shift (dt of the next) */
     uint32_t last_tp; int have_last_tp;
     /* latency estimate (sender stamp against the local clock, relative to the best case seen) */
     int32_t off_min, off_win_min; uint32_t off_win_start; int have_off;
@@ -130,6 +133,7 @@ typedef struct {
         uint32_t packets, records, keepalive_or_dup, late, lost, wrong_epoch, pending_overflow, pushed, rejected, neutral_pushes, held_dropped;
         uint32_t stalls, losts, resumes;
         uint32_t tp_total, tp_resume, tp_flag, tp_jump, tp_hard, tp_soft, soft_ticks;
+        uint32_t nudges; float nudge_sum;   /* rel037: smooth shifts and the units they moved */
         uint32_t corr_samples; float err_sum, err_max;
         uint32_t pad_heading;   /* rel029a: pad-frame records whose right stick was replaced by the heading loop's command */
         uint32_t world_recs, world_nocam;   /* fix024: world-frame records pushed, of them without a camera (move dropped) */
@@ -138,6 +142,11 @@ typedef struct {
 
 void p1_rx_defaults(p1_rx_cfg *c);
 void p1_rx_init(p1_rx *r, const p1_rx_cfg *c, p1_sink sink);   /* c NULL = defaults */
+/* rel037: the partner or this side entered a session anew: the old sequence numbers and clock offset mean nothing (counters are kept) */
+void p1_rx_restart(p1_rx *r);
+/* rel037: a packet with a lower number but a LATER sender time than the last one that brought a record, after this long without a new record, is a sender that started its numbering again
+ * (a reordered old packet carries an older time) */
+#define P1_RESYNC_MS 1000
 /* A CP_PAD packet from the partner (already past the session's phase / epoch check). Stores the new records; they are applied by p1_rx_tick. cur_epoch = the session's epoch. */
 void p1_rx_packet(p1_rx *r, uint32_t now_ms, const cp_pad *pkt, unsigned cur_epoch);
 /* A STATE sample of the partner's character (from cs_remote_sample, or a raw state). valid = 0 clears the target (no sample / stale). */
@@ -157,7 +166,22 @@ typedef struct {
     void *user;
     int (*get)(void *user, float pos[3], float *yaw);               /* the puppet unit's position (+0x40..) and heading (+0x1180); 0 = the unit does not exist now */
     int (*tp)(void *user, const float pos[3], float yaw);          /* one hard move, as the console `tp` of probe.c (teleport byte, position, +0x4C = 0, 0x6BEF50) plus the heading; 1 = done */
+    int (*past)(void *user, int ms_ago, float xz[2]);              /* rel037 (optional): where the puppet was ms_ago; 0 = not known (the current position is used) */
+    void (*nudge)(void *user, float dx, float dz);                 /* rel037 (optional): a small smooth shift of the puppet (the history moves with it) */
 } p1_unit_ops;
+
+/* rel037: the puppet's recent positions, so that the sender's sample (shown ~100 ms in the past) is compared with where the puppet was at that moment and not with where it is
+ * now: the walking distance of the delay is not an error. */
+#define P1_TRAIL 64
+typedef struct {
+    uint32_t t[P1_TRAIL];
+    float x[P1_TRAIL], z[P1_TRAIL];
+    int n, head;            /* head = newest */
+} p1_trail;
+void p1_trail_reset(p1_trail *tr);
+void p1_trail_push(p1_trail *tr, uint32_t t_ms, float x, float z);
+int p1_trail_at(const p1_trail *tr, uint32_t t_ms, float xz[2]);      /* linear between the two entries; newer than the newest = the newest; older than the oldest = 0 */
+void p1_trail_shift(p1_trail *tr, float dx, float dz);                /* a correction was applied to the unit: the history moves with it, so it is not measured a second time */
 
 typedef struct {
     float soft_xz;          /* below: nothing (default 40) */
@@ -166,9 +190,12 @@ typedef struct {
     float jump_xz;          /* from here: teleport at once, even inside the rate limit (default 500) */
     int soft_ms;            /* an error between soft and hard that lasts this long is teleported (default 1500) */
     int min_tp_ms;          /* at most one teleport per this (default 750), jumps and resumes excepted (250) */
-    int glide;              /* rel036: 1 = the soft band is closed by a smooth glide (p1_glide_step) and the soft state holds down to soft_xz / 2 (default 0 = OFF: not proven live, see notes/release-036-prep.md; REV1_GLIDE=1 / `net pad set glide 1` switch it on) */
-    float glide_tau_ms;     /* the time constant of the glide: each pass closes 1 - exp(-dt / tau) of the error (default 350) */
-    float glide_speed;      /* the most the glide moves the puppet, units per second (default 320: a walk) */
+    int glide;              /* 1 = smooth correction (rel037): the error is measured at matched times (ops->past, align_ms) and every error above glide_dead is closed by a small shift (ops->nudge);
+                             * REV1_GLIDE=0/1 / `net pad set glide 0|1` (default 1 since rel037). 0 = stock: the error against the current position, teleports only */
+    float glide_tau_ms;     /* the time constant of the glide: each pass closes 1 - exp(-dt / tau) of the error (default 400) */
+    float glide_speed;      /* the most the glide moves the puppet, units per second (default 150) */
+    float glide_dead;       /* an error at or below this is left alone (default 4) */
+    int align_ms;           /* how far in the past the puppet is compared with the sample (default 100 = the interpolation delay of the session) */
 } p1_corr_cfg;
 
 enum { P1_C_NONE = 0, P1_C_SOFT = 1 /* inside the soft band: the caller may nudge (dir / strength), nothing was written */, P1_C_TP = 2, P1_C_WAIT = 3 /* a correction is wanted but not possible now (no unit / no fresh sample / hold) */ };

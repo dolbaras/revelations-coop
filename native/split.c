@@ -2014,6 +2014,13 @@ void split_emergency_off(void)
 void split_set_layout(int layout) { layout_req = layout == SPLIT_TOP_BOTTOM ? SPLIT_TOP_BOTTOM : SPLIT_SIDE_BY_SIDE; }
 void split_set_hud(int on) { hud_req = on != 0; }
 int split_is_active(void) { return active && !suspended; }
+
+int split_scene_now(void)
+{
+    const char *what = "";
+    unsigned r = inited ? root() : 0;
+    return r && scene_signals(rd32(r + 0xCE0), &what) != 0;
+}
 /* rel028b (issue #3 item 4): is the human shown in viewport k (the target of that viewport's camera manager) in danger (unit +0xF04 condition >= 1)? -1 = unknown. Render thread, read only. */
 int split_view_danger(int viewport)
 {

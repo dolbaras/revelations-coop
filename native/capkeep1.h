@@ -64,6 +64,11 @@ static inline int ck_unlock_wanted(int unlock_on, unsigned e1c, unsigned slot, i
     return since_ms >= 500u && lock_age_ms >= CK_LOCK_GRACE_MS;
 }
 
+/* rel037: in a network game the second human (slot 1) is a player of this PC: the guest, or a host who plays the partner. The story's lock must be lifted from him too, or he stands still from the
+ * moment the story tells the partner to wait (1-3, Jill into cc_must00[10]: the guest could not walk, his copy on the host could). own = this PC's own slot, net_free = a network game in which this
+ * PC's human is slot 1 and in plain play. Returns the "own" to hand to ck_unlock_wanted: -1 = treat slot 1 as the second human. Never slot 0 (the story's own character). */
+static inline int ck_unlock_own(int own, unsigned slot, int net_free) { return net_free && own == 1 && slot == 1 ? -1 : own; }
+
 /* rel032 (tester item 6, 3-1 stairs: no Hunters): the result word of a story zone is the OR of the class bits of the humans inside (Parker 4, Jessica 8 ...). The stock zones carry ONE class
  * (mask = shape+0xBC) and the story tests the result with equality (31_00_event_s400_lobby_sce: HitPlayer[0] == 4 starts the Hunters scene 31_038). The aliasing of the two local humans added the OTHER
  * human's bit to the word (4 -> 12), so `== 4` never held. A zone whose own mask has exactly one of the two human classes reports that class only, whichever human is inside (what the stock game says

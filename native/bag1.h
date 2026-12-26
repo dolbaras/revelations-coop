@@ -282,6 +282,62 @@ static inline int bg_kit_wanted(int is_client, int have_kit, int applied, int ki
 {
     return is_client && have_kit && !applied && kit_has_knife && !own_has_knife && !knife_seen && settled;
 }
+
+/* 0.3.7, a BARE start (Episode Select with the New Game equipment): the human that is local at the level load gets the bag this PC's game holds for the player,
+ * and after a New Game that bag is empty in most later episodes (N100 sweep 2026-12-25: the first section of episodes 4, 5, 7, 8, 9, 11: no gun and no knife), the
+ * other human gets the section's partner set. THE RULE (the PC that owns the bare human: offline split both, a network game the host's own human; the guest has the
+ * seed and the kit above): once per section start, 3 s after the stock start, a human with NO gun and NO knife whose partner HAS a gun gets the partner's guns, a
+ * knife and the game's own starting reserve for those guns (a count he has is never lowered). A bag with a knife or a gun is never touched.
+ *
+ * WHERE the rule may act (bg_run): the story itself leaves characters unarmed in places, so an empty bag alone is no sign of an error. The rule acts only in the
+ * FIRST section of a listed episode that the player started himself from Episode Select with the New Game equipment, until that run reaches another section or the
+ * title. Never in a normal New Game, Continue, Load Game, New Game+ or chapter progression. Evidence for the list: of all 6383 story scripts of the game the only one
+ * that takes weapons away is 22_04_s103_weaponclear (section 2-2, the guest cabin; 22_058_0 of the same section gives them back), so no episode's first section is a
+ * story part without weapons, and a normal campaign carries weapons into each of them (lab/wp_story.py). Episodes 1, 2, 3, 6, 10: the game arms them itself. */
+#define BG_BARE_EPISODES ((1u << 4) | (1u << 5) | (1u << 7) | (1u << 8) | (1u << 9) | (1u << 11))
+typedef struct { int pend, live; } bg_run;   /* the episode armed by Episode Select (not loaded yet) / the running one; 0 = none */
+static inline unsigned bg_run_first(int ep) { return 0x91000100u | ((unsigned)ep << 16); }
+static inline int bg_run_listed(int ep) { return ep >= 1 && ep <= 12 && ((BG_BARE_EPISODES >> ep) & 1u); }
+/* Episode Select was confirmed (Ready): only the New Game equipment of a listed episode is remembered */
+static inline void bg_run_arm(bg_run *r, int ep, int new_game) { r->pend = new_game && bg_run_listed(ep) ? ep : 0, r->live = 0; }
+static inline void bg_run_cancel(bg_run *r) { r->pend = 0; }                                                 /* the armed choice was dropped before anything loaded */
+static inline void bg_run_loaded(bg_run *r) { if (r->pend) r->live = r->pend, r->pend = 0; }                 /* the armed section has loaded */
+static inline void bg_run_end(bg_run *r) { r->pend = r->live = 0; }
+/* what runs now: the title ends the run, and so does any other section (`section` = 0x91EESS00, 0 = none: a title card, loading) */
+static inline void bg_run_see(bg_run *r, unsigned section, int title)
+{
+    if (title || (section && r->live && section != bg_run_first(r->live))) r->live = 0;
+}
+/* the human slots (bit 0 / 1) whose bags the rule may look at now: offline split both, a network host its own human, a network guest none */
+static inline unsigned bg_run_slots(const bg_run *r, unsigned section, int net, int bound, int client, int own, int split)
+{
+    if (!r->live || section != bg_run_first(r->live)) return 0;
+    if (net) return bound && !client && (own == 0 || own == 1) ? 1u << own : 0u;
+    return split ? 3u : 0u;
+}
+#define BG_KNIFE_STD 0x80051820u   /* the common knife (KnfChris) */
+static inline int bg_bare(const uint32_t bag[BG_SLOTS]) { return !bg_has_gun(bag) && !bg_is_knife(bag[BK_KNIFE_ITEM]); }
+typedef struct { uint32_t gun[3], knife; uint16_t ammo[BK_AMMO]; } bg_bare_kit;
+/* 1 = `own` is bare and `other` has a gun: what to give */
+static inline int bg_bare_plan(const uint32_t own[BG_SLOTS], const uint32_t other[BG_SLOTS], bg_bare_kit *k)
+{
+    memset(k, 0, sizeof *k);
+    if (!bg_bare(own) || !bg_has_gun(other)) return 0;
+    for (int i = 0; i < 3; i++) {
+        if (!bg_is_gun(other[i])) continue;
+        k->gun[i] = other[i];
+        switch ((other[i] >> 8) & 0xFF) {   /* the reserve's index: handgun, shotgun, machine gun, rifle, magnum */
+        case 0x10: k->ammo[0] = 30; break;
+        case 0x13: k->ammo[1] = 20; break;
+        case 0x12: k->ammo[2] = 80; break;
+        case 0x14: k->ammo[3] = 20; break;
+        case 0x11: k->ammo[4] = 10; break;
+        default: break;
+        }
+    }
+    k->knife = bg_is_knife(other[BK_KNIFE_ITEM]) ? other[BK_KNIFE_ITEM] : BG_KNIFE_STD;
+    return 1;
+}
 static inline bg_kit_plan bg_kit_plan_of(const bg_kit *k, const uint32_t own[BG_SLOTS], const int own_ammo[BK_AMMO], int own_herb)
 {
     bg_kit_plan p;

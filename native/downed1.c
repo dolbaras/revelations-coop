@@ -759,7 +759,7 @@ static void d1_frame(void)
     {
         lk_t *k = k0;
         if (net_on) {
-            if (net_rule && d1_hooked) d1_net_frame(k, GetTickCount());   /* the host chose Off: nothing here */
+            if ((net_rule || d1_netmode) && d1_hooked) d1_net_frame(k, GetTickCount());   /* Off from the start: nothing here; switched Off while playing: the model restarts switched off */
             return;
         }
         if (d1_netmode) {   /* the session ended: back to the local rule (split / solo) */

@@ -202,6 +202,11 @@ changes a message layout also bumps `CP_PROTO_VERSION` (`native/coop_proto.h`).
 - **Number:** `0.3.5`: branch `rel035` of the lab (worktree `work\wt-rel035`, never pushed) from `rel034` d8f50f0. `R1_VERSION` is `0.3.5`; `CP_PROTO_VERSION` stays 4 (no new message). New game address: the vtable `0x01037BA0` of `uOMShutterBill` (`port/b2019-0223.json`: `0x1037BA0` -> `0x103BFF0`).
 - **Package and checks:** see `lab\publish-0.3.5-checklist.md`.
 
+## 0.3.7 (network fix release; prepared 2026-12-24, NOT published)
+
+- **Content:** guest's story-lock unlock in network games; smooth position correction on by default (REV1_GLIDE=0 off); second-session input fix; room after a slow "Join game" start; Steam hint layout. Protocol 5 unchanged.
+- **Package and checks:** see `lab\publish-0.3.7-checklist.md`.
+
 ## 0.3.6 (fix + feature release; published 2026-12-22)
 
 - **Number:** `0.3.6`: branch `rel036` of the lab (worktree `work\wt-rel036`, never pushed) from `rel035` 5cfbb64. `R1_VERSION` is `0.3.6`; `CP_PROTO_VERSION` is **5** (0.3.5 was 4): the PAD relay moved to ENet channel 2 and the WORLD relay to channel 3 (issue #5 claim 5), `CP_PROTO_MIN` 5, both players must update. Port table (`port/b2019-0223.json`): the list insert / erase (`0x6A70D0` -> `0x6A7F60`, `0x8AF920` -> `0x8BE600`), the list vtables (`0x100EBC8` -> `0x1069E3C`, `0xFEAC00` -> `0xFEEC00`) and the menu.c byte array line.

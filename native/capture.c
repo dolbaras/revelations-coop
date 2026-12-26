@@ -2185,6 +2185,7 @@ static void FC hook_think(unsigned unit)
 static volatile int padcurve_on = 1;
 static volatile LONG padcurve_n;
 static int pad1_is_real_human(void);   /* defined after src[] */
+static int pad_is_remote(unsigned pad);   /* defined after src[] */
 static volatile int kbx_on = 1, kbx_req;   /* rel027z: the keyboard routing of a kbpad exchange (hook_kb below) */
 static volatile int kbx_scheme_fix = 1;    /* rel028c item C: `cap kbx scheme 0|1` */
 static volatile LONG kbxd_modefix;
@@ -2221,10 +2222,13 @@ static void TC hook_padData(void *self, unsigned slot)
                 kbx_p2_scheme = sch0;
             kbx_was_on = 1;
         }
-        if (padcurve_on && ((slot == 1 && pad1_is_real_human()) || kbx_slot0)) {
+        /* rel037: the network partner's pad too: with this PC's player on keyboard + mouse his replayed right stick went through the keyboard curve, turned the copy 3.5 times faster than on a gamepad PC and
+         * made the heading loop swing around the partner's heading (live 0.3.7 checks: 6.0 against 1.7 degrees per pass, the copy's heading shaking by 10-20 degrees) */
+        int remote = pad_is_remote(slot);
+        if (padcurve_on && ((slot == 1 && pad1_is_real_human()) || kbx_slot0 || remote)) {
             /* the Options "sensitivity" is written for the current slot 0 only (FUN_00888250): the second human's pad takes the same level (index 0..4 of table 0x11455c0, PadData+0x18) */
             unsigned sens = *(volatile unsigned *)(g + 0x628 + 0x18);
-            if (sens < 5 && !kbx_slot0)
+            if (sens < 5 && !kbx_slot0 && !remote)
                 *(volatile unsigned *)(g + 0x628 + 0x90 + 0x18) = sens;
             if ((kbm = *(volatile unsigned *)(g + KB1_MODE_OFF)) != 0) {
                 *(volatile unsigned *)(g + KB1_MODE_OFF) = 0;
@@ -2437,6 +2441,7 @@ static void ia_diag_hooks(int on)
 /* rel027 (owner 2026-11-25): a captured human the story holds in a wait state is asked for MoveState (capkeep1.h ck_hold_release). The request call = cCharaStateManager request by
  * index, FUN_0049C790 thiscall(mgr; index, arg, PointerArgs*) ret 0xC (the one pmot1 / objsync1 use; its prologue is checked once). */
 int split_is_active(void);
+int puppet_net_own_free(void);   /* rel037, puppet_game.c: a network game, this PC's human is slot 1 and in plain play */
 static volatile int hold_on = 0;   /* rel027p: the MoveState request is off by default (th12: it changes nothing; the lock below is what holds him) */
 static volatile LONG hold_releases, hold_refused;
 static DWORD hold_since[MAXCAP], hold_req_t[MAXCAP];   /* tick the unit entered a hold state (0 = not in one), tick of the last request */
@@ -2482,7 +2487,8 @@ static void hold_pass(int i, capu_t *c, DWORD now)
  * lower state to 0 = Upper::FullMoveWaitState, no walk, no aim, a scan animation by itself). The lab reproduced it in section 1-3: Jill into cc_must00[10] -> Parker E1C 4000008e, lower state 0, F14 3, his pad 1
  * moved him 22 u in 10 s (th13). In the split screen the second human is a real player, so in the plain play view he gets the stock unlock of the same story action (FUN_006AE390 = FsmLockPlayer
  * mIsLock=0: clears E1C bit 2 / F44 bit 3, lower state back to Move) at most every 500 ms (the same call hunk_split_unlock makes for Hunk in 2-2). The story's scripts go on unchanged (their waits are on Jill's
- * zones / flags, not on Parker's state). Not in a movie, a scene camera or a pause (split_is_active() false then), not for the dead (E1C bit 0), not for the own human. `cap unlock 0|1` (default 1). */
+ * zones / flags, not on Parker's state). Not in a movie, a scene camera or a pause (split_is_active() false then), not for the dead (E1C bit 0), not for the own human - except in a network game
+ * (rel037), where this PC's human is that second human when it is slot 1 (ck_unlock_own). `cap unlock 0|1` (default 1). */
 #define UL_FN 0x6AE390u
 static volatile int unlock_on = 1;
 static volatile LONG unlock_n, unlock_refused;
@@ -2497,7 +2503,9 @@ static void lock_pass(int i, capu_t *c, DWORD now)
         lock_since[i] = 0;
     else if (!lock_since[i])
         lock_since[i] = now | 1;
-    if (!ck_unlock_wanted(unlock_on, e, rd32(c->unit + 0xE2C), capture_own_effective(), rd32(c->unit + 0xE30), split_is_active() && !blocked && !capture_wbox_p2() && !ia_wbox_event_active(c), unlock_t[i] ? now - unlock_t[i] : 100000u, lock_since[i] ? ck_age_ms(now, lock_since[i]) : 0u))   /* rel036: signed: lock_since = now | 1 is up to 1 ms ahead of now, the unsigned age then wrapped to 4 billion and the 3 s grace never held on an even tick (issue #4: help-up stalls half of the time) */
+    unsigned slot = rd32(c->unit + 0xE2C);
+    int own = capture_own_effective(), net_free = (e & 4u) && own == 1 && slot == 1 && puppet_net_own_free();   /* rel037: the second human of a network game is this PC's own */
+    if (!ck_unlock_wanted(unlock_on, e, slot, ck_unlock_own(own, slot, net_free), rd32(c->unit + 0xE30), (net_free || split_is_active()) && !blocked && !capture_wbox_p2() && !ia_wbox_event_active(c), unlock_t[i] ? now - unlock_t[i] : 100000u, lock_since[i] ? ck_age_ms(now, lock_since[i]) : 0u))   /* rel036: signed: lock_since = now | 1 is up to 1 ms ahead of now, the unsigned age then wrapped to 4 billion and the 3 s grace never held on an even tick (issue #4: help-up stalls half of the time) */
         return;
     unlock_t[i] = now | 1;
     if (unlock_ok < 0) {
@@ -2790,6 +2798,7 @@ typedef struct {
 } src_t;
 static src_t src[2];
 static volatile int latch_ms = 40;
+static int pad_is_remote(unsigned pad) { return pad < 2 && src[pad].kind == CAP_REMOTE; }
 /* rel027t: slot 1 is a local human on a native (real) pad: not a remote puppet, not a script */
 static int pad_is_native(int pad)
 {
@@ -3472,7 +3481,7 @@ void capture_cmd(const char *arg, char *out, int size)
             capture_kbskip_text(out + o, size - o);
     } else if (!strcmp(sub, "padcurve")) {   /* padcurve 0|1: rel027t B3, the second human's real pad is built with the keyboard-mode word cleared (default 1; 0 = stock, lab A/B) */
         if (a[0]) padcurve_on = atoi(a) != 0;
-        snprintf(out, size, "padcurve %s: %ld builds of pad slot 1 with the keyboard mode cleared; second human on a real pad %d", padcurve_on ? "on" : "OFF (stock)", (long)padcurve_n, pad1_is_real_human());
+        snprintf(out, size, "padcurve %s: %ld builds of pad slot 1 or the partner's pad with the keyboard mode cleared; second human on a real pad %d", padcurve_on ? "on" : "OFF (stock)", (long)padcurve_n, pad1_is_real_human());
     } else if (!strcmp(sub, "kbx")) {   /* kbx [0|1 | test 0|1]: rel027z, the keyboard routing of a kbpad exchange (default on; `test` forces the exchange state without one: LAB) */
         if (!strcmp(a, "test")) kbx_req = atoi(b) != 0;
         else if (!strcmp(a, "scheme")) kbx_scheme_fix = atoi(b) != 0;   /* rel028c: cap kbx scheme 0|1 (item C) */

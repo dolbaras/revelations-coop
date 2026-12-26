@@ -785,6 +785,15 @@ static int running_area(char *name, int size, unsigned *hash)
     return 1;
 }
 
+unsigned rolebarrier_section(int *title)
+{
+    char an[48];
+    unsigned h = 0;
+    int ok = running_area(an, sizeof an, &h);
+    if (title) *title = ok && (!strcmp(an, "aRevelationsTitle") || !strcmp(an, "aTitle"));
+    return ok ? sec_of(h) : 0;
+}
+
 /* FUN_00720540(this, record, area): the start record is filled from the start table. The host sends it in the next frame (the record is complete then) unless the
  * caller is the section change (cEpisodeEndState); observer only, the function always runs. ep1-flow: the section change is this PC's own (rb_section_change): the
  * host sends the next section's start triple (E4); out of Episode 1 = the end of Episode 1 on this PC (E5). */

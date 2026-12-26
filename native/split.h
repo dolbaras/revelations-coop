@@ -63,6 +63,7 @@ void split_retire_hud(const char *why);   /* fix026: the second HUD set is retir
 void split_set_hud(int on);            /* second HUD set on / off (default on); off = both views show the stock HUD of the first human */
 void split_get_state(split_state_t *st);
 int split_is_active(void);
+int split_scene_now(void);   /* rel037: a movie / in-engine cutscene / event camera runs (the signals of the whole view), also while the split is off */
 unsigned split_second_minimap(void);  /* the second HUD set's uMiniMapManager, 0 = none */
 /* scan1 (notes/scan1.md 2.2): the second human's Genesis use runs in the menu exchange as kind 3 (pads, roles and own slot swapped, whole view). The hook is
  * called on the game thread from the split pass: WANT_ENTER (no exchange running, gameplay) and WANT_LEAVE (kind 3 running) return 1 to start / end it;
